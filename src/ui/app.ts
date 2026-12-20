@@ -331,6 +331,7 @@ function titleView(): HTMLElement {
       btn(hasSave() ? 'Begin a new journey (replaces the saved one)' : 'Begin a new journey', () => { ui.creating = true; render(); }, hasSave() ? '' : 'primary'),
       btn(`Codex: ${meta.endings.length} of ${Object.keys(ENDINGS).length} endings found`, () => setPanel('codex'), 'ghost'),
       btn(soundOn() ? 'Sound: on' : 'Sound: off', () => { toggleSound(); render(); }, 'ghost'),
+      h('div', { class: 'muted small', style: 'margin-top:14px;text-align:center;opacity:.6' }, `Version ${__BUILD__}`),
     ));
     if (meta.echoes.length) {
       box.append(h('p', { class: 'echoline', style: 'text-align:center' }, `✦ You carry ${meta.echoes.length} echo${meta.echoes.length > 1 ? 'es' : ''} from past lives. New choices will be open to you.`));
