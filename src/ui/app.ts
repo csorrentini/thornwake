@@ -11,6 +11,7 @@ import { BASES } from '../content/items';
 import { baseById, buyPrice, cap, itemLines, itemName, sellPrice, stats } from '../engine/items';
 import { PACES, WATCHES_PER_DAY, type Faction, type GameState, type Item, type ModKey, type Origin, type Pace, type Player, type Stat } from '../engine/types';
 import { figureKeys, figureOnly, placeKeys, sceneArt } from './art';
+import { quests, questsAt } from '../engine/quests';
 import { afterRender, endTurnBeat, fxBusy } from './fx';
 import { soundOn, toggleSound } from './sound';
 
@@ -463,16 +464,18 @@ function mapView(s: GameState): HTMLElement {
     const live = (e.a === s.location && reach.has(e.b)) || (e.b === s.location && reach.has(e.a));
     return svg('line', { x1: a.x, y1: a.y, x2: b.x, y2: b.y, class: `map-edge ${e.ambush ? 'risky' : ''} ${live ? 'live' : ''} ${e.needsFlag && !s.flags[e.needsFlag] ? 'closed' : ''}` });
   });
+  const todo = questsAt(s);
   const nodes = LOCATIONS.filter(l => locVisible(s, l)).map(l => {
     const here = l.id === s.location;
     const lost = isLost(s, l);
     const r = reach.get(l.id);
-    const cls = ['map-node', here && 'here', lost && 'lost', r && 'reach', s.visited[l.id] && 'seen'].filter(Boolean).join(' ');
+    const cls = ['map-node', here && 'here', lost && 'lost', r && 'reach', s.visited[l.id] && 'seen', todo[l.id] && 'quest'].filter(Boolean).join(' ');
     const goes = lostDay(s, l);
     const sub = lost ? 'taken by the Pall' : goes ? `the Pall arrives day ${goes}` : '';
     return svg('g', { class: cls, onclick: r ? () => travel(l.id) : null },
       svg('title', null, `${l.name}: ${l.blurb}`),
       svg('circle', { cx: l.x, cy: l.y, r: here ? 2.6 : 2.1 }),
+      todo[l.id] && svg('path', { class: 'qpin', d: `M${l.x + 3.4} ${l.y - 5.4} l1.9 1.9 l-1.9 1.9 l-1.9 -1.9 z` }),
       svg('text', { x: l.x, y: l.y + 5.6 }, l.name),
       sub && svg('text', { x: l.x, y: l.y + 8.4, class: 'sub' }, sub),
     );
@@ -482,10 +485,11 @@ function mapView(s: GameState): HTMLElement {
     h('div', { class: 'maphead' }, h('h2', null, 'The Valley'), h('span', { class: 'muted small' }, `You are at ${locById[s.location].name}`)),
     notesBox(s),
     h('div', { class: 'mapwrap' }, svg('svg', { viewBox: '0 0 120 100', role: 'img', 'aria-label': 'Map of the valley' }, edges, nodes)),
-    h('div', { class: 'legend' }, 'Solid roads are safe. Dashed roads are dangerous: you may be set upon. Tap a lit place, or pick a road below.'),
+    h('div', { class: 'legend' }, 'Solid roads are safe. Dashed roads are dangerous: you may be set upon. A gold diamond marks a place where you have something to do. Tap a lit place, or pick a road below.'),
     h('div', { class: 'routes' },
       h('button', { class: 'route', onclick: () => enterLocation() },
-        h('span', { class: 'name' }, `Enter ${here.name}`), h('span', { class: 'muted small' }, 'You are here. No time passes.')),
+        h('span', { class: 'name' }, `Enter ${here.name}`), h('span', { class: 'muted small' }, 'You are here. No time passes.'),
+        (todo[here.id] ?? []).map(q => h('span', { class: 'qline' }, h('span', { class: 'qmark' }, '◆'), q.text))),
       rs.map(r => h('button', { class: 'route', onclick: () => travel(r.to.id) },
         h('span', { class: 'name' }, r.to.name),
         h('span', { class: 'tag' }, watches(r.cost)),
@@ -493,6 +497,7 @@ function mapView(s: GameState): HTMLElement {
         r.lost && h('span', { class: 'tag no' }, 'taken by the Pall'),
         !r.lost && lostDay(s, r.to) && h('span', { class: 'tag' }, `lost on day ${lostDay(s, r.to)}`),
         h('span', { class: 'muted small', style: 'flex-basis:100%' }, r.to.blurb),
+        (todo[r.to.id] ?? []).map(q => h('span', { class: 'qline' }, h('span', { class: 'qmark' }, '◆'), q.text)),
       )),
       h('button', { class: 'route', onclick: () => camp() },
         h('span', { class: 'name' }, 'Make camp'), h('span', { class: 'tag' }, watches(1)),
@@ -743,8 +748,19 @@ function packBody(s: GameState): Kid {
 
 const standing = (n: number) => (n >= 3 ? 'sworn ally' : n >= 1 ? 'trusted' : n <= -2 ? 'enemy' : n < 0 ? 'distrusted' : 'stranger');
 
+function questList(s: GameState): Kid {
+  const qs = quests(s);
+  if (!qs.length) return h('p', { class: 'muted' }, 'Nothing in hand. Talk to people, and read what is posted.');
+  return qs.map(q => h('div', { class: `quest k-${q.kind}` },
+    h('div', { class: 'qname' }, q.name, q.kind !== 'task' && h('span', { class: 'tag' }, { story: 'main story', hunt: 'legendary hunt', bounty: 'bounty' }[q.kind])),
+    q.goals.map(g => h('div', { class: `qgoal ${g.lost ? 'lost' : ''}` },
+      h('span', { class: 'qmark' }, '◆'), h('span', null, g.text, ' ', h('b', null, locById[g.at].name), g.lost && h('span', { class: 'tag no' }, 'taken by the Pall'))))));
+}
+
 function journalBody(s: GameState): Kid {
   return [
+    h('h3', null, 'Quests'),
+    questList(s),
     h('h3', null, 'Where you stand'),
     h('div', { class: 'sheet' }, (Object.keys(FACTION_NAMES) as Faction[]).map(f =>
       h('div', null, h('b', { style: 'font-size:16px' }, FACTION_NAMES[f]), h('span', null, standing(s.rep[f]))))),

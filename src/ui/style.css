@@ -397,3 +397,14 @@ button { touch-action: manipulation; }
 @keyframes fx-death { 0% { filter: saturate(2) brightness(1.3); translate: -6px 0; } 8% { translate: 6px 0; } 16% { translate: -3px 0; } 24% { translate: 0 0; } 100% { filter: grayscale(1) brightness(0.8); } }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* ---- Quests ---- */
+.map-node .qpin { fill: var(--ember); stroke: #1a1410; stroke-width: 0.35; }
+.map-node.lost .qpin { display: none; }
+.qline { flex-basis: 100%; display: flex; gap: 7px; align-items: baseline; font-size: 14px; color: var(--ember); text-align: left; }
+.qmark { color: var(--ember); font-size: 10px; flex: none; }
+.quest { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.quest .qname { font-family: var(--display, var(--serif)); font-size: 18px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 4px; }
+.quest .qgoal { display: flex; gap: 8px; align-items: baseline; font-family: var(--serif); font-size: 17px; line-height: 1.35; padding: 2px 0; }
+.quest .qgoal.lost { opacity: 0.55; }
+.quest .qgoal b { font-weight: 600; color: var(--ember); }

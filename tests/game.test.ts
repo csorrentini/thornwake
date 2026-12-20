@@ -9,6 +9,7 @@ import {
   locById, takePick, tell, travel,
 } from '../src/engine/game';
 import { itemName, makeItem } from '../src/engine/items';
+import { QUEST_PLACES, quests, questsAt } from '../src/engine/quests';
 import type { Cond, Effect } from '../src/engine/types';
 
 const sceneIds = new Set(SCENES.map(s => s.id));
@@ -340,6 +341,35 @@ describe('items', () => {
     // No passage states a day or a count of days to come outright.
     const fixed = /\b(by|on|before|until) the \w+ day\b|\bin (a few|two|three|four|five|six|seven|eight|nine) days\b|\b(two|three|four|five|six|seven|eight|nine) days,? (maybe|left|more)\b|within days/i;
     for (const text of texts) expect(text.replace(/\{[^}]*\}/g, ''), text).not.toMatch(fixed);
+  });
+
+  it('quests show what is in hand, where, and clear when done', () => {
+    setMeta({});
+    for (const at of QUEST_PLACES) expect(locById[at], at).toBeTruthy();
+    newGame('sellsword', 'Test', 11, 'free');
+    const s = game();
+    s.player.baseMaxHp = 400; s.player.hp = 400; s.player.might = 12;
+    pick('Walk into');
+    const names = () => quests(game()).map(q => q.name);
+    expect(names()).toEqual(['The Dark Beacon']);
+    expect(questsAt(game()).keep?.[0].text).toContain('Serjeant Brann');
+    pick('Read the notice board'); pick('Back to the square');
+    expect(names()).toEqual(expect.arrayContaining(['The Wolf Bounty', 'The Missing Miller']));
+    expect(questsAt(game()).thornwood?.some(g => g.text.includes('Thornwood pack'))).toBe(true);
+    // A bounty moves from its target to the Keep once earned, and goes when paid.
+    s.flags.bounty_on = true; s.flags.bounty_3_on = true;
+    expect(questsAt(game()).thornwood?.some(g => g.text.includes('Grey Alpha'))).toBe(true);
+    s.flags.bounty_3_done = true;
+    expect(questsAt(game()).keep?.some(g => g.text.includes('Claim your pay'))).toBe(true);
+    delete s.flags.bounty_3_on;
+    expect(names()).not.toContain('Bounty');
+    // A hunt lists every missing piece, then the maker.
+    s.flags.hunt_staff = true;
+    expect(quests(game()).find(q => q.id === 'hunt_staff')!.goals.map(g => g.at).sort()).toEqual(['mill', 'oak', 'shrine']);
+    s.flags.staff_made = true;
+    expect(names()).not.toContain('Emberwake');
+    s.flags.bounty_paid = true;
+    expect(names()).not.toContain('The Wolf Bounty');
   });
 
   it('generates affixed names', () => {
