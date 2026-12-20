@@ -1,0 +1,9 @@
+node_modules
+dist
+# Full-size originals and working files: not needed to build or play the game.
+art-originals
+for-chatgpt
+Thornwake_Pilot_Art_Batch
+screenshots
+src/assets/art/Thornwake_Art_Batch_02
+*.log
