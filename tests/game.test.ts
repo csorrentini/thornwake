@@ -6,7 +6,7 @@ import { EDGES, ENDINGS, LOCATIONS, SECRETS } from '../src/content/world';
 import { actions } from '../src/engine/combat';
 import {
   choose, combatAct, currentScene, equip, game, isLost, lastDay, leaveShop, lostDay, getSnapshots, newGame, rewind, routes, setMeta, shownChoices,
-  takePick, travel,
+  locById, takePick, tell, travel,
 } from '../src/engine/game';
 import { itemName, makeItem } from '../src/engine/items';
 import type { Cond, Effect } from '../src/engine/types';
@@ -313,6 +313,33 @@ describe('items', () => {
       expect(game().player.gold).toBeGreaterThanOrEqual(gold + 30);
       pick('Back to the yard');
     }
+  });
+
+  it('story text about time follows the chosen pace', () => {
+    setMeta({});
+    const board = (pace: 'short' | 'standard' | 'long' | 'free') => {
+      newGame('sellsword', 'Test', 3, pace);
+      return tell(game(), SCENES.find(x => x.id === 'ford_board')!.text);
+    };
+    expect(board('short')).toContain('under by the fourth day');
+    expect(board('standard')).toContain('under by the sixth day');
+    expect(board('long')).toContain('under by the ninth day');
+    expect(board('free')).toContain('stopped rising');
+    // What the board says must match the day the map takes the place away.
+    newGame('sellsword', 'Test', 3, 'long');
+    expect(lostDay(game(), locById.chapel)).toBe(9);
+    // Every token is well formed, names a real place, and leaves no braces behind at any pace.
+    const texts = SCENES.flatMap(x => [x.text, ...(x.also ?? []).map(a => a.text), ...x.choices.flatMap(c => [c.text, ...(c.do ?? []).flatMap(e => ('journal' in e ? [e.journal] : []))])]);
+    for (const pace of ['short', 'standard', 'long', 'free'] as const) {
+      newGame('sellsword', 'Test', 3, pace);
+      for (const text of texts) {
+        for (const m of text.matchAll(/\{(\w+)\|/g)) expect(m[1] === 'deadline' || !!locById[m[1]]?.lostFromDay, text).toBe(true);
+        expect(tell(game(), text), text).not.toMatch(/[{}#@^]/);
+      }
+    }
+    // No passage states a day or a count of days to come outright.
+    const fixed = /\b(by|on|before|until) the \w+ day\b|\bin (a few|two|three|four|five|six|seven|eight|nine) days\b|\b(two|three|four|five|six|seven|eight|nine) days,? (maybe|left|more)\b|within days/i;
+    for (const text of texts) expect(text.replace(/\{[^}]*\}/g, ''), text).not.toMatch(fixed);
   });
 
   it('generates affixed names', () => {

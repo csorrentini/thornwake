@@ -1,7 +1,7 @@
 {
   "name": "Thornwake",
   "short_name": "Thornwake",
-  "description": "A text adventure: a dark beacon, a rising fog, and nine days.",
+  "description": "A text adventure: a dark beacon, a rising fog, and not long to decide.",
   "start_url": ".",
   "scope": ".",
   "display": "standalone",

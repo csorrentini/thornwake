@@ -245,7 +245,7 @@ The company crossbow lies where it fell. It is a better weapon than any deserter
     id: 'tower_view', title: 'The Parapet',
     text: `From the broken top you can see the whole valley, and what is happening to it.
 
-The Pall is not a cloud. It has an edge, clean as a tide line, and the edge is moving: the Drowned Chapel first, then the deep marsh, then the farms along the mill road. You can read the days off it like a calendar.
+The Pall is not a cloud. It has an edge, clean as a tide line, {deadline|and the edge is moving: the Drowned Chapel first, then the deep marsh, then the farms along the mill road. You can read the days off it like a calendar.|and the edge is standing still: at the door of the Drowned Chapel, at the lip of the deep marsh, a field short of the farms along the mill road. It is not retreating. It is waiting.}
 
 And under the grey water between the Sink and the crag, a pale straight line: an old causeway, running to the foot of the Beacon Stair.`,
     choices: [{ text: 'Climb down', do: [{ setFlag: 'marsh_road' }, { secret: 'tower_view' }, { xp: 10 }, { journal: 'From the Broken Tower you saw an old causeway from the Sink to the Beacon Stair.' }], goto: 'tower' }],

@@ -53,7 +53,7 @@ export const UNIQUE_HINTS: Record<string, string> = {
 
 const J = {
   crown: 'The Ninth Crown: a band under the ring-stones of the Barrow Downs (the right stone only shows at night), points pledged at the Tollhouse, a stone in the Deep Barrow. Hod at the Keep forge will join them.',
-  spear: "Heron's Reach: the head is walled into the altar of the Drowned Chapel, the shaft marks the old channel in the Sink. Both will be under the Pall within days. Reedwater's net-menders will bind them.",
+  spear: "Heron's Reach: the head is walled into the altar of the Drowned Chapel, the shaft marks the old channel in the Sink. {sink|Both will be under the Pall by the # day.|Both lie at the edge of the Pall.} Reedwater's net-menders will bind them.",
   harness: 'The First Lantern Harness: breastplate in the flooded cut at Greywatch Quarry, pauldrons dragged to a wolf den in the Thornwood, clasp left at the foot of the Beacon Stair. Hod at the Keep forge will rivet them.',
   staff: 'Emberwake: lightning heartwood from the Hollow Oak, the axle pin of the Old Mill, a coal from the Crossroads Shrine. Ysa will fire it in the seventh kiln.',
 };
@@ -149,7 +149,7 @@ You walk out lighter, and not only by the weight of bronze.`,
     id: 'hunt_spear_start', title: 'The Net-Menders',
     text: `Three old women mend nets on the lowest walkway and talk without looking up. When you ask what Reedwater has lost, the needles stop.
 
-"The Reach," says the eldest. "First Mother's spear. When the lantern-priests built on our water they broke it, so we'd have nothing to raise against the building. The head they walled into their altar. The shaft they drove into the Sink to mark the channel for their boats." She bites off a thread. "The water is taking the chapel back. In a few days it takes the Sink. Then it's gone for good, and we're a people who used to have a spear."`,
+"The Reach," says the eldest. "First Mother's spear. When the lantern-priests built on our water they broke it, so we'd have nothing to raise against the building. The head they walled into their altar. The shaft they drove into the Sink to mark the channel for their boats." She bites off a thread. {sink|"The water is taking the chapel back. By the # day the fog has the Sink. Then it's gone for good, and we're a people who used to have a spear."|"The water has the chapel to its lintel and the fog sits on the Sink. Nobody goes to either. So we're a people who used to have a spear."}`,
     choices: [
       { text: 'Say you will look for it', do: [{ setFlag: 'hunt_spear' }, { journal: J.spear }], goto: 'reedwater' },
       { text: 'Say nothing, and go', goto: 'reedwater' },

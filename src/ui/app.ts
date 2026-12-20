@@ -4,7 +4,7 @@ import { DIST_NAMES, actions, baseAttack, currentMove, enemyById, intent, weapon
 import {
   ENDINGS, FACTION_NAMES, ORIGINS, SECRETS,
   buy, camp, check, choose, combatAct, currentScene, dayOf, drop, enterLocation, equip, game, getMeta, getSnapshots,
-  daysAllowed, hasGame, hasSave, isLost, lastDay, leaveShop, lostDay, levelUp, loadSave, locById, locVisible, newGame, quitToTitle, rewind, routes,
+  daysAllowed, hasGame, hasSave, isLost, lastDay, leaveShop, lostDay, tell, levelUp, loadSave, locById, locVisible, newGame, quitToTitle, rewind, routes,
   sell, shownChoices, takePick, timeLabel, travel, unequip, useFromPack, visibleEdges, watchesLeft, xpForNext,
 } from '../engine/game';
 import { BASES } from '../content/items';
@@ -430,7 +430,7 @@ function levelUpBox(s: GameState): Kid {
 
 function sceneView(s: GameState): HTMLElement {
   const scene = currentScene()!;
-  const extra = (scene.also ?? []).filter(a => a.if.every(c => check(s, c))).map(a => a.text);
+  const extra = (scene.also ?? []).filter(a => a.if.every(c => check(s, c))).map(a => tell(s, a.text));
   const loc = locById[s.location];
   const road = scene.id === 'intro' || scene.id.startsWith('ambush');
   return h('div', { class: 'scene' },
@@ -439,13 +439,13 @@ function sceneView(s: GameState): HTMLElement {
       figure: sceneFigure(s, scene.id), full: `scene-${scene.id}`, time: s.time,
     }),
     levelUpBox(s),
-    prose([scene.text, ...extra].join('\n\n'), 'dropcap'),
+    prose([tell(s, scene.text), ...extra].join('\n\n'), 'dropcap'),
     notesBox(s),
     orn(),
     h('div', { class: 'choices' }, shownChoices(s, scene).map(c =>
       h('button', { class: `choice ${c.echo ? 'echo' : ''}`, disabled: !!c.locked, onclick: () => choose(c.index) },
         h('span', { class: 'mark' }, c.echo ? '✦' : '◆'),
-        h('span', { class: 'ctext' }, c.echo ? c.text.replace(/^✦\s*/, '') : c.text,
+        h('span', { class: 'ctext' }, tell(s, c.echo ? c.text.replace(/^✦\s*/, '') : c.text),
           c.locked ? h('span', { class: 'tag no' }, c.locked) : c.tags.map(t => h('span', { class: 'tag ok' }, t))),
       ))),
   );

@@ -35,7 +35,7 @@ You come down the south road at dusk, against a tide of carts going the other wa
       { text: 'The Gull & Lantern', goto: 'ford_inn' },
       { text: 'Browse the market', shop: 'ford_market' },
       { text: 'The counting-house of the Gilded Hand', goto: 'ford_hand' },
-      { text: 'Read the notice board', goto: 'ford_board', do: [{ setFlag: 'bounty_wolves' }, { journal: 'Wolf bounty: 25 gold a pack, paid at Greywatch Keep.' }, { journal: 'The Drowned Chapel will be under water by the fourth day.' }, { journal: 'Aldous Fenn, miller, is missing. His daughter Wenna asks after him at Reedwater.' }] },
+      { text: 'Read the notice board', goto: 'ford_board', do: [{ setFlag: 'bounty_wolves' }, { journal: 'Wolf bounty: 25 gold a pack, paid at Greywatch Keep.' }, { journal: '{chapel|The Drowned Chapel will be under water by the # day.|The Drowned Chapel is half under water, but the water has stopped rising.}' }, { journal: 'Aldous Fenn, miller, is missing. His daughter Wenna asks after him at Reedwater.' }] },
       { text: 'Take the south road out of the valley, for good', if: [{ fromDay: 2 }], goto: 'ford_leave' },
       { text: 'Leave town', goto: 'map' },
     ],
@@ -56,7 +56,7 @@ You come down the south road at dusk, against a tide of carts going the other wa
 
 "The Serjeant's got a key to the Deep Barrow," says a carter. "Sends her people down with it. They don't come up."
 
-"The priests' silver sign is still in the Drowned Chapel," says another. "Opens what the old kings shut, so they say. Water'll have it in a few days."
+"The priests' silver sign is still in the Drowned Chapel," says another. "Opens what the old kings shut, so they say. {chapel|Water'll have it in @.|Water's at the lintel, and holding there.}"
 
 "Old Nan at the Hollow Oak walks in the fog and comes home," says Dessa, quietly. "Ask her how."
 
@@ -124,7 +124,7 @@ WOLVES in the Thornwood. 25 gold the pack, paid at the Keep. — O. Brann, Serje
 
 MISSING: Aldous Fenn, miller. His daughter asks at Reedwater.
 
-The Drowned Chapel will be under by the fourth day. What the priests left, the water keeps.`,
+{chapel|The Drowned Chapel will be under by the # day. What the priests left, the water keeps.|The water at the Drowned Chapel has stopped rising. Nobody knows why. Nobody is asked to go and look.}`,
     choices: [{ text: 'Back to the square', goto: 'ford' }],
   },
   {
@@ -233,7 +233,7 @@ The pilgrim watches, then unpins something from his collar and presses it into y
 
 "The priests kept a silver sign in the reliquary, the Lantern Saint's own. The door-warden of the old kings will bow to it. But the water's at the lintel, and one of the brothers is still down there at his prayers. Drowned or not, he'll want to see you carry the Saint's mark before he lets you near the altar."
 
-He looks north, where the fog is. "Three days, maybe. Then it's the marsh's."`,
+He looks north, where the fog is. {chapel|"^, maybe. Then it's the marsh's."|"It's stopped coming, these last days. Like something holding its breath. I don't find that a comfort."}`,
     choices: [
       { text: 'Thank him', do: [{ journal: 'The Chapel Sigil makes the Barrow\'s door-warden bow. The drowned priest respects the Lantern Saint\'s token.' }], goto: 'shrine' },
     ],
@@ -676,7 +676,7 @@ Whoever you are: it is alive. Whatever you do with it, do it knowing that."`,
     id: 'barrow_heart', title: 'The Ember Heart',
     text: `It is warm, and heavier than it looks, and it quickens when you lift it as though it knows it is being moved again.
 
-As you climb toward daylight you understand two things. Everyone in this valley wants what you are carrying. And the day the Pall takes the valley has not moved.`,
+As you climb toward daylight you understand two things. Everyone in this valley wants what you are carrying. {deadline|And the day the Pall takes the valley has not moved.|And the Pall, which has stood still all this while, has been waiting for exactly this.}`,
     choices: [{ text: 'Climb', goto: 'barrow' }],
   },
 
@@ -704,7 +704,7 @@ As you climb toward daylight you understand two things. Everyone in this valley 
   // ---------------------------------------------------------------- The Beacon
   {
     id: 'beacon', title: 'The Beacon',
-    text: `A bowl of black iron wide as a threshing floor, cold for forty nights. From the rim you could once see the whole valley. The Pall has it now, from the marsh to the edge of the Thornwood, and it is still coming.`,
+    text: `A bowl of black iron wide as a threshing floor, cold for forty nights. From the rim you could once see the whole valley. The Pall has it now, from the marsh to the edge of the Thornwood, {deadline|and it is still coming|and it stands there, waiting}.`,
     also: [
       { if: [{ has: 'ember_heart' }], text: 'Against your ribs the Ember Heart beats faster, like something that knows it is home, or knows what is about to be done to it.' },
       { if: [{ not: { has: 'ember_heart' } }], text: 'Without the Ember Heart there is nothing to do here but look.' },

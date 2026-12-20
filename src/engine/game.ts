@@ -60,6 +60,15 @@ export function loadSave(): boolean {
   try {
     const data = JSON.parse(raw);
     G = data.state; snapshots = data.snapshots ?? [];
+    // Journals written before story text followed the pace: correct the two lines that named a fixed day.
+    const mend: [string, string][] = [
+      ['The Drowned Chapel will be under water by the fourth day.', tell(G!, '{chapel|The Drowned Chapel will be under water by the # day.|The Drowned Chapel is half under water, but the water has stopped rising.}')],
+      ['Both will be under the Pall within days.', tell(G!, '{sink|Both will be under the Pall by the # day.|Both lie at the edge of the Pall.}')],
+    ];
+    for (const [old, now] of mend) {
+      for (const j of G!.journal) j.text = j.text.replace(old, now);
+      for (const snap of snapshots) if (typeof snap.state === 'string') snap.state = snap.state.replace(old, now);
+    }
     emit();
     return true;
   } catch { return false; }
@@ -85,6 +94,28 @@ export function lostDay(s: GameState, loc: Location): number | null {
   if (!loc.lostFromDay || d === null) return null;
   return Math.round(loc.lostFromDay * d / (LAST_DAY - 1));
 }
+const ORDINALS = ['', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth', 'eleventh', 'twelfth', 'thirteenth', 'fourteenth', 'fifteenth', 'sixteenth', 'seventeenth', 'eighteenth', 'nineteenth', 'twentieth', 'twenty-first', 'twenty-second'];
+const NUMBERS = ['', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen', 'twenty', 'twenty-one', 'twenty-two'];
+const capital = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+
+/**
+ * Story text that speaks of time is written as {place|with a deadline|with none}, or {deadline|…|…}.
+ * In the first form # is the day the Pall takes the place ("fourth"), @ is how long that is from now
+ * ("three days") and ^ is the same with a capital. Nothing in the story states a day outright.
+ */
+export function tell(s: GameState, text: string): string {
+  if (!text.includes('{')) return text;
+  return text.replace(/\{(\w+)\|([^|}]*)\|([^}]*)\}/g, (_m, key: string, timed: string, free: string) => {
+    if (daysAllowed(s) === null) return free;
+    if (key === 'deadline') return timed;
+    const day = lostDay(s, locById[key]);
+    if (day === null) return free;
+    const left = day - dayOf(s.time);
+    const span = left <= 0 ? 'hours' : left === 1 ? 'a day' : `${NUMBERS[left] ?? left} days`;
+    return timed.replace(/#/g, ORDINALS[day] ?? `${day}th`).replace(/@/g, span).replace(/\^/g, capital(span));
+  });
+}
+
 export const isLost = (s: GameState, loc: Location) => { const d = lostDay(s, loc); return d !== null && dayOf(s.time) >= d; };
 
 // ---- New game -----------------------------------------------------------------
@@ -213,8 +244,9 @@ function apply(s: GameState, e: Effect): void {
     if (!meta.secrets.includes(e.secret)) { meta.secrets.push(e.secret); saveMeta(); note(s, `Secret found: ${SECRETS[e.secret] ?? e.secret}`); }
   }
   else if ('journal' in e) {
-    if (!s.journal.some(j => j.text === e.journal)) {
-      s.journal.push({ time: s.time, text: e.journal });
+    const text = tell(s, e.journal);
+    if (!s.journal.some(j => j.text === text)) {
+      s.journal.push({ time: s.time, text });
       if (!s.notes.includes('Journal updated.')) note(s, 'Journal updated.');
     }
   }
