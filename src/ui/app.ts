@@ -291,6 +291,8 @@ export function render(): void {
     if (key !== ui.lastKey) { ui.lastKey = key; window.scrollTo(0, 0); }
   }
   if (ui.panel) kids.push(panelOverlay());
+  if (hasGame() && (ui.panel === 'pack' || game().view === 'shop')) kids.push(detailSheet(game()));
+  else inv.sel = null;
   if (ui.lightbox) kids.push(lightboxOverlay());
   root.classList.toggle('in-fight', hasGame() && game().view === 'combat');
   root.replaceChildren(...flat(kids));
@@ -736,21 +738,37 @@ function shopView(s: GameState): HTMLElement {
   const id = s.shopId!;
   const def = SHOPS[id];
   const p = s.player;
+  const stock = sortItems(s.shops[id].stock);
+  const mine = sortItems(p.pack.filter(it => baseById[it.base].slot !== 'key'));
+  const junk = junkOf(p);
+  const junkGold = junk.reduce((n, it) => n + sellPrice({ ...it, qty: 1 }) * (it.qty ?? 1), 0);
+  const list = inv.shopTab === 'buy' ? stock : mine;
+  if (inv.tab !== 'all' && !list.some(i => tabOf(i) === inv.tab)) inv.tab = 'all';
+  const sellAllJunk = () => {
+    for (const it of junkOf(p)) for (let n = it.qty ?? 1; n > 0; n--) sell(it.uid);
+    inv.junkAsk = false; render();
+  };
   return h('div', { class: 'scene' },
     banner(s.location, def.name, { sub: 'Trade', time: s.time }),
     prose(def.keeper),
-    h('div', { class: 'purse' }, icon('coin'), `You have ${p.gold} gold`),
-    h('h3', { style: 'margin:14px 0 8px' }, 'For sale'),
-    s.shops[id].stock.length === 0 && h('p', { class: 'muted' }, 'Nothing left.'),
-    s.shops[id].stock.map(it => {
-      const price = buyPrice(id, it);
-      return itemCard(s, it, { compare: true, buttons: btn(`Buy: ${price} gold`, () => buy(it.uid), 'tiny', p.gold < price) });
-    }),
-    h('h3', { style: 'margin:14px 0 8px' }, 'Your pack'),
-    p.pack.filter(it => baseById[it.base].slot !== 'key').length === 0 && h('p', { class: 'muted' }, 'Nothing to sell.'),
-    p.pack.filter(it => baseById[it.base].slot !== 'key').map(it =>
-      itemCard(s, it, { buttons: btn(`Sell: ${sellPrice({ ...it, qty: 1 })} gold`, () => sell(it.uid), 'tiny') })),
-    h('div', { class: 'choices' }, h('button', { class: 'choice', onclick: () => leaveShop() }, 'Done trading')),
+    h('div', { class: 'shopbar' },
+      h('div', { class: 'seg' },
+        h('button', { class: inv.shopTab === 'buy' ? 'on' : '', onclick: () => { inv.shopTab = 'buy'; inv.tab = 'all'; inv.sel = null; render(); } }, `Buy (${stock.length})`),
+        h('button', { class: inv.shopTab === 'sell' ? 'on' : '', onclick: () => { inv.shopTab = 'sell'; inv.tab = 'all'; inv.sel = null; render(); } }, `Sell (${mine.length})`),
+      ),
+      h('div', { class: 'purse' }, icon('coin'), `${p.gold} gold`),
+    ),
+    list.length === 0 ? h('p', { class: 'muted' }, inv.shopTab === 'buy' ? 'Nothing left.' : 'Nothing to sell.') : [
+      invTabs(list),
+      h('div', { class: 'grid' }, inTab(list).map(it => inv.shopTab === 'buy'
+        ? tile(s, it, 'shop', h('span', { class: `tprice ${p.gold < buyPrice(id, it) ? 'dear' : ''}` }, buyPrice(id, it)))
+        : tile(s, it, 'pack', h('span', { class: 'tprice' }, sellPrice({ ...it, qty: 1 }))))),
+    ],
+    inv.shopTab === 'sell' && junk.length > 0 && h('div', { class: 'junk' },
+      inv.junkAsk
+        ? [h('span', null, `Sell ${junk.length} plain piece${junk.length === 1 ? '' : 's'} of gear no better than yours, for ${junkGold} gold? Rare and better are kept.`), btn('Sell them', sellAllJunk, 'tiny primary'), btn('Cancel', () => { inv.junkAsk = false; render(); }, 'tiny ghost')]
+        : btn(`Sell outgrown gear (${junk.length}): ${junkGold} gold`, () => { inv.junkAsk = true; render(); }, 'tiny')),
+    h('div', { class: 'choices' }, h('button', { class: 'choice', onclick: () => { inv.sel = null; leaveShop(); } }, 'Done trading')),
   );
 }
 
@@ -813,46 +831,166 @@ function panelOverlay(): HTMLElement {
     h('div', { class: 'sheetbox' }, h('div', { class: 'row spread' }, h('h2', null, title), close), body));
 }
 
+// ---- Inventory: equipped slots, a tabbed grid of tiles, and a detail card on tap ----
+
+type InvTab = 'all' | 'weapon' | 'armor' | 'charm' | 'supply' | 'other';
+const INV_TABS: [InvTab, string][] = [['all', 'All'], ['weapon', 'Weapons'], ['armor', 'Armour'], ['charm', 'Charms'], ['supply', 'Supplies'], ['other', 'Other']];
+const inv = { tab: 'all' as InvTab, sel: null as { where: 'pack' | 'worn' | 'shop'; uid: number } | null, shopTab: 'buy' as 'buy' | 'sell', junkAsk: false };
+
+const ITEM_ICONS: Record<string, string> = {
+  blade: '<path d="M15 3h6v6L10 20l-3-3z"/><path d="M5 15l4 4M4 20l2-2"/>',
+  axe: '<path d="M6 21L16 7"/><path d="M13 4c4-1 7 2 7 6-3 0-5-1-6-2"/>',
+  spear: '<path d="M4 20L16 8"/><path d="M14 4h6v6l-4-2z"/>',
+  dagger: '<path d="M17 3l4 4-7 7-4-4z"/><path d="M8 12l4 4M10 14l-6 6"/>',
+  bow: '<path d="M6 3c9 3 9 15 0 18"/><path d="M6 3v18M3 12h15M15 9l3 3-3 3"/>',
+  staff: '<path d="M6 21l9-14"/><circle cx="17" cy="5" r="2.5"/>',
+  mace: '<path d="M5 19l8-8"/><circle cx="15.5" cy="8.5" r="3.5"/><path d="M15.5 3v2M21 8.5h-2M19.5 4.5l-1.5 1.5"/>',
+  fist: '<path d="M7 11V7a2 2 0 0 1 4 0v4M11 9a2 2 0 0 1 4 0v3M15 11a2 2 0 0 1 4 0v3c0 4-3 7-7 7s-6-3-6-6v-3"/>',
+  armor: '<path d="M8 3L3 6l2 5 3-1v11h8V10l3 1 2-5-5-3c0 2-2 3-4 3S8 5 8 3z"/>',
+  charm: '<path d="M7 3l5 6 5-6"/><circle cx="12" cy="15" r="5"/><circle cx="12" cy="15" r="1.5"/>',
+  consumable: '<path d="M9 3h6M10 3v4.5L5.5 18a2 2 0 0 0 1.8 3h9.4a2 2 0 0 0 1.8-3L14 7.5V3"/><path d="M7.5 14h9"/>',
+  material: '<path d="M6 9l6-6 6 6-6 12z"/><path d="M6 9h12M12 3v18"/>',
+  key: '<circle cx="8" cy="8" r="4"/><path d="M11 11l9 9M16 16l2-2M18 18l2-2"/>',
+};
+function itemIcon(item: Item): SVGElement {
+  const b = baseById[item.base];
+  const el = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  el.setAttribute('viewBox', '0 0 24 24');
+  el.setAttribute('class', 'icon');
+  el.setAttribute('aria-hidden', 'true');
+  el.innerHTML = ITEM_ICONS[b.weapon?.kind ?? b.slot] ?? ITEM_ICONS.material;
+  return el;
+}
+const tabOf = (item: Item): InvTab => {
+  const slot = baseById[item.base].slot;
+  return slot === 'weapon' || slot === 'armor' || slot === 'charm' ? slot : slot === 'consumable' ? 'supply' : 'other';
+};
+const isGearItem = (item: Item) => ['weapon', 'armor', 'charm'].includes(baseById[item.base].slot);
+/** Damage over a whole turn: a slow weapon swings once, a quick one may swing more. */
+const turnDamage = (p: Player) => {
+  const m = stats(p).mods;
+  // Each point of bleeding, burning, poison or armour-piercing is worth roughly a point of damage per hit.
+  return Math.floor(3 / weaponOf(p).ap) * (baseAttack(p) + (m.bleed ?? 0) + (m.burn ?? 0) + (m.poison ?? 0) + (m.pierce ?? 0));
+};
+/** Better, worse, or a trade-off. Weapons go by damage over a turn, armour by armour; the rest must be better in every way. */
+function verdict(p: Player, item: Item): 'up' | 'down' | 'mixed' | null {
+  if (!isGearItem(item)) return null;
+  const slot = baseById[item.base].slot as 'weapon' | 'armor' | 'charm';
+  const q: Player = { ...p, [slot]: item };
+  if (slot === 'weapon') { const a = turnDamage(p), b = turnDamage(q); if (a !== b) return b > a ? 'up' : 'down'; }
+  if (slot === 'armor') { const a = stats(p).armor, b = stats(q).armor; if (a !== b) return b > a ? 'up' : 'down'; }
+  const d = compare(p, item);
+  if (!d.length) return 'down';
+  const ups = d.filter(x => x.up).length;
+  return ups === d.length ? 'up' : ups === 0 ? 'down' : 'mixed';
+}
+/** Plain gear (Common or Fine) that would make you no better: safe to sell. Rare and better are never swept up. */
+const junkOf = (p: Player) => p.pack.filter(it => isGearItem(it) && (it.rarity === 'common' || it.rarity === 'fine') && verdict(p, it) === 'down');
+
+function tile(s: GameState, item: Item, where: 'pack' | 'worn' | 'shop', extra?: Kid): HTMLElement {
+  const v = where === 'pack' || where === 'shop' ? verdict(s.player, item) : null;
+  const on = inv.sel?.uid === item.uid && inv.sel.where === where;
+  return h('button', { class: `tile r-${item.rarity} ${on ? 'on' : ''}`, title: itemName(item), onclick: () => { inv.sel = { where, uid: item.uid }; inv.junkAsk = false; render(); } },
+    itemIcon(item),
+    h('span', { class: 'tname' }, itemName(item).replace(/ ×\d+$/, '')),
+    (item.qty ?? 1) > 1 && h('span', { class: 'tqty' }, `×${item.qty}`),
+    v === 'up' && h('span', { class: 'tup', title: 'Better than what you wear' }, '▲'),
+    v === 'mixed' && h('span', { class: 'tup mixed', title: 'Better in some ways, worse in others' }, '◆'),
+    extra,
+  );
+}
+
+function slotTile(s: GameState, slot: 'weapon' | 'armor' | 'charm', label: string): HTMLElement {
+  const it = s.player[slot];
+  if (!it) return h('div', { class: 'tile empty' }, h('span', { class: 'tslot' }, label), h('span', { class: 'tname muted' }, 'Nothing'));
+  const el = tile(s, it, 'worn');
+  el.prepend(h('span', { class: 'tslot' }, label));
+  return el;
+}
+
+/** The card that opens when a tile is tapped. */
+function detailSheet(s: GameState): HTMLElement | null {
+  const sel = inv.sel;
+  if (!sel) return null;
+  const p = s.player;
+  const inFight = s.view === 'combat';
+  const item = sel.where === 'worn' ? [p.weapon, p.armor, p.charm].find(i => i?.uid === sel.uid)
+    : sel.where === 'pack' ? p.pack.find(i => i.uid === sel.uid)
+    : s.shopId ? s.shops[s.shopId].stock.find(i => i.uid === sel.uid) : undefined;
+  if (!item) { inv.sel = null; return null; }
+  const b = baseById[item.base];
+  const st = stats(p);
+  const close = () => { inv.sel = null; render(); };
+  const buttons: Kid[] = [];
+  if (sel.where === 'shop') {
+    const price = buyPrice(s.shopId!, item);
+    buttons.push(btn(`Buy for ${price} gold`, () => { buy(item.uid); inv.sel = null; }, 'primary', p.gold < price));
+  } else if (sel.where === 'worn') {
+    buttons.push(btn('Take off', () => { unequip(b.slot as 'weapon' | 'armor' | 'charm'); inv.sel = null; }, '', inFight));
+  } else {
+    if (s.view === 'shop' && b.slot !== 'key') buttons.push(btn(`Sell for ${sellPrice({ ...item, qty: 1 })} gold`, () => { sell(item.uid); if (!p.pack.includes(item)) inv.sel = null; }, 'primary'));
+    if (isGearItem(item)) buttons.push(btn('Equip', () => { equip(item.uid); inv.sel = null; }, s.view === 'shop' ? '' : 'primary', inFight));
+    if (b.use?.heal) buttons.push(btn(`Use: +${b.use.heal} health`, () => { useFromPack(item.uid); if (!p.pack.includes(item)) inv.sel = null; }, 'primary', inFight || p.hp >= st.maxHp));
+    if (b.slot !== 'key' && s.view !== 'shop') buttons.push(btn('Drop', () => { drop(item.uid); inv.sel = null; }, 'ghost', inFight));
+  }
+  const cmp = sel.where !== 'worn' && isGearItem(item) ? compare(p, item) : [];
+  return h('div', { class: 'detail-wrap', onclick: (e: Event) => { if (e.target === e.currentTarget) close(); } },
+    h('div', { class: `detail r-${item.rarity}` },
+      h('div', { class: 'detail-head' },
+        h('span', { class: 'dicon' }, itemIcon(item)),
+        h('div', null,
+          h('div', { class: `name r-${item.rarity}` }, itemName(item), (item.qty ?? 1) > 1 && h('span', { class: 'muted' }, ` ×${item.qty}`)),
+          h('div', { class: 'tag' }, item.rarity === 'common' ? b.slot : `${item.rarity} ${b.slot}`, sel.where === 'worn' ? ' · equipped' : ''),
+        ),
+        h('button', { class: 'ghostx', onclick: close }, 'Close'),
+      ),
+      h('div', { class: 'lines' }, itemLines(item).map(l => h('div', { class: l === b.desc ? 'desc' : '' }, l))),
+      isGearItem(item) && sel.where !== 'worn' && h('div', { class: 'cmp' },
+        h('div', { class: 'slotlabel' }, `Compared with ${p[b.slot as 'weapon' | 'armor' | 'charm'] ? itemName(p[b.slot as 'weapon' | 'armor' | 'charm']!) : 'nothing'}`),
+        cmp.length ? cmp.map(d => h('div', { class: d.up ? 'up' : 'down' }, `${d.up ? '▲' : '▼'} ${d.text}`)) : h('div', { class: 'muted' }, 'No change'),
+      ),
+      inFight && sel.where !== 'shop' && h('p', { class: 'muted small' }, 'You cannot change equipment in the middle of a fight.'),
+      h('div', { class: 'detail-btns' }, buttons),
+    ));
+}
+
+function invTabs(items: Item[]): HTMLElement {
+  return h('div', { class: 'invtabs' }, INV_TABS.map(([id, label]) => {
+    const n = id === 'all' ? items.length : items.filter(i => tabOf(i) === id).length;
+    if (id !== 'all' && n === 0) return null;
+    return h('button', { class: inv.tab === id ? 'on' : '', onclick: () => { inv.tab = id; render(); } }, label, h('em', null, n));
+  }));
+}
+const inTab = (items: Item[]) => (inv.tab === 'all' ? items : items.filter(i => tabOf(i) === inv.tab));
+const sortItems = (items: Item[]) => {
+  const order = ['weapon', 'armor', 'charm', 'consumable', 'material', 'key'];
+  const rank = ['unique', 'relic', 'rare', 'fine', 'common'];
+  return [...items].sort((x, y) => order.indexOf(baseById[x.base].slot) - order.indexOf(baseById[y.base].slot) || rank.indexOf(x.rarity) - rank.indexOf(y.rarity) || itemName(x).localeCompare(itemName(y)));
+};
+
 function packBody(s: GameState): Kid {
   const p = s.player;
   const st = stats(p);
   const wp = weaponOf(p);
-  const inFight = s.view === 'combat';
   const next = xpForNext(s);
-  const slots: ['weapon' | 'armor' | 'charm', string][] = [['weapon', 'Weapon'], ['armor', 'Armour'], ['charm', 'Charm']];
+  const items = sortItems(p.pack);
+  if (inv.tab !== 'all' && !items.some(i => tabOf(i) === inv.tab)) inv.tab = 'all';
+  const shown = inTab(items);
   return [
     levelUpBox(s),
-    h('div', { class: 'sheet' },
-      h('div', null, h('b', null, st.might), h('span', null, 'Might')),
-      h('div', null, h('b', null, st.finesse), h('span', null, 'Finesse')),
-      h('div', null, h('b', null, st.wits), h('span', null, 'Wits')),
-      h('div', null, h('b', null, `${p.hp}/${st.maxHp}`), h('span', null, 'Health')),
-      h('div', null, h('b', null, st.armor), h('span', null, 'Armour: each hit reduced by this')),
-      h('div', null, h('b', null, `${baseAttack(p)}`), h('span', null, `Attack damage, for ${wp.ap} AP`)),
+    h('div', { class: 'statline' },
+      h('span', null, h('b', null, st.might), ' Might'), h('span', null, h('b', null, st.finesse), ' Finesse'), h('span', null, h('b', null, st.wits), ' Wits'),
+      h('span', null, h('b', null, `${p.hp}/${st.maxHp}`), ' Health'), h('span', null, h('b', null, st.armor), ' Armour'),
+      h('span', null, h('b', null, baseAttack(p)), ` Damage (${wp.ap} AP)`),
     ),
-    h('div', { class: 'small muted' }, next ? `Level ${p.level} · ${p.xp} / ${next} experience to the next` : `Level ${p.level}`),
-    inFight && h('p', { class: 'muted' }, 'You cannot change equipment in the middle of a fight.'),
-    h('h3', null, 'Equipped'),
-    slots.map(([slot, label]) => {
-      const it = p[slot];
-      return it
-        ? itemCard(s, it, { buttons: btn('Unequip', () => unequip(slot), 'tiny', inFight) })
-        : h('div', { class: 'item muted' }, `${label}: nothing`);
-    }),
+    h('div', { class: 'small muted', style: 'margin:-2px 0 10px' }, next ? `Level ${p.level} · ${p.xp} / ${next} experience to the next` : `Level ${p.level}`),
+    h('div', { class: 'slots' }, slotTile(s, 'weapon', 'Weapon'), slotTile(s, 'armor', 'Armour'), slotTile(s, 'charm', 'Charm')),
     h('h3', null, 'Pack'),
-    p.pack.length === 0 && h('p', { class: 'muted' }, 'Empty.'),
-    p.pack.map(it => {
-      const b = baseById[it.base];
-      const gear = b.slot === 'weapon' || b.slot === 'armor' || b.slot === 'charm';
-      return itemCard(s, it, {
-        compare: gear,
-        buttons: [
-          gear && btn('Equip', () => equip(it.uid), 'tiny primary', inFight),
-          b.use?.heal && btn('Use', () => useFromPack(it.uid), 'tiny', inFight || p.hp >= st.maxHp),
-          b.slot !== 'key' && btn('Drop', () => drop(it.uid), 'tiny ghost', inFight),
-        ],
-      });
-    }),
+    items.length === 0 ? h('p', { class: 'muted' }, 'Empty.') : [
+      invTabs(items),
+      h('div', { class: 'grid' }, shown.map(it => tile(s, it, 'pack'))),
+      h('p', { class: 'muted small' }, '▲ marks gear that beats what you wear: for weapons, more damage a turn (counting bleeding, burning, poison and armour-piercing); for armour, more armour. ◆ is a trade-off. Tap anything for details.'),
+    ],
   ];
 }
 
