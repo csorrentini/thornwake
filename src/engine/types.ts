@@ -4,7 +4,12 @@ export type Stat = 'might' | 'finesse' | 'wits';
 export type Faction = 'wardens' | 'mireborn' | 'hand';
 export type Origin = 'sellsword' | 'poacher' | 'scholar';
 export type Rarity = 'common' | 'fine' | 'rare' | 'relic' | 'unique';
-export type Slot = 'weapon' | 'armor' | 'charm' | 'consumable' | 'material' | 'key';
+export type Slot = 'weapon' | 'armor' | 'charm' | 'head' | 'hands' | 'legs' | 'feet' | 'ring' | 'consumable' | 'material' | 'key';
+/** Everything you can wear, in the order the character screen shows it. 'armor' is the body piece, 'charm' the neck. */
+export const GEAR_SLOTS = ['weapon', 'head', 'armor', 'hands', 'legs', 'feet', 'charm', 'ring'] as const;
+export type GearSlot = typeof GEAR_SLOTS[number];
+export const SLOT_NAMES: Record<GearSlot, string> = { weapon: 'Weapon', head: 'Head', armor: 'Body', hands: 'Hands', legs: 'Legs', feet: 'Feet', charm: 'Neck', ring: 'Ring' };
+export const isGearSlot = (s: Slot): s is GearSlot => (GEAR_SLOTS as readonly string[]).includes(s);
 export type WeaponKind = 'blade' | 'axe' | 'spear' | 'dagger' | 'bow' | 'staff' | 'mace' | 'fist';
 
 export const WATCHES_PER_DAY = 3;
@@ -24,7 +29,11 @@ export const PACES: Record<Pace, { name: string; days: number | null; blurb: str
 export type ModKey =
   | 'dmg' | 'might' | 'finesse' | 'wits' | 'maxHp' | 'armor'
   | 'bleed' | 'burn' | 'poison' | 'leech' | 'thorns' | 'regen'
-  | 'startAp' | 'opening' | 'guard' | 'vsBeast' | 'vsUndead' | 'vsHuman' | 'pierce';
+  | 'startAp' | 'opening' | 'guard' | 'vsBeast' | 'vsUndead' | 'vsHuman' | 'pierce'
+  /** Your first step each turn costs 1 action point less. */
+  | 'stride'
+  /** Healing items heal this much more. */
+  | 'mend';
 export type Mods = Partial<Record<ModKey, number>>;
 
 export interface BaseItem {
@@ -72,7 +81,8 @@ export type Cond =
   | { fromDay: number }
   | { echo: string }
   /** The equipped weapon or armour is of this grade. */
-  | { grade: 'weapon' | 'armor'; is: Rarity }
+  | { grade: GearSlot; is: Rarity }
+  | { worn: GearSlot }
   /** Watch of the day: 0 morning, 1 afternoon, 2 night. */
   | { watch: number }
   | { any: Cond[] }
@@ -94,9 +104,9 @@ export type Effect =
   | { xp: number }
   | { secret: string }
   | { journal: string }
-  | { upgrade: 'weapon' | 'armor' }
+  | { upgrade: GearSlot }
   /** Reforge the equipped piece up one grade. */
-  | { regrade: 'weapon' | 'armor' }
+  | { regrade: GearSlot }
   /** A wager: pays this much a little under half the time, nothing otherwise. */
   | { gamble: number }
   | { reveal: string };
@@ -186,6 +196,9 @@ export interface Enemy {
 export interface CombatState {
   enemy: string;
   ehp: number;
+  /** The enemy's full health and blow strength in this fight: both grow with your level. Missing in older fights. */
+  emax?: number;
+  edmg?: number;
   earmor: number;
   eblock: number;
   dist: number;
@@ -197,6 +210,17 @@ export interface CombatState {
   oil: number;
   opened: boolean;
   riposte: boolean;
+  /** Turns until each skill is ready again. Missing in fights saved before skills. */
+  sk?: Record<string, number>;
+  /** Extra damage on every hit from Mark Prey. */
+  mark?: number;
+  /** The next hit ignores armour and block. */
+  feint?: boolean;
+  /** A free step or a free item already taken this turn. */
+  stepped?: boolean;
+  freeItem?: boolean;
+  /** Unbroken has already saved you this fight. */
+  unbroken?: boolean;
   es: { bleed: number; burn: number; poison: number; weak: number; stagger: number; pinned: number };
   ps: { bleed: number; poison: number };
   log: string[];
@@ -221,6 +245,15 @@ export interface Player {
   weapon: Item | null;
   armor: Item | null;
   charm: Item | null;
+  head?: Item | null;
+  hands?: Item | null;
+  legs?: Item | null;
+  feet?: Item | null;
+  ring?: Item | null;
+  /** Skills learned. Missing in saves from before skills. */
+  skills?: string[];
+  /** Skills still to choose from level-ups. */
+  pendingSkills?: number;
 }
 
 export type View = 'scene' | 'map' | 'combat' | 'shop' | 'ending' | 'dead';

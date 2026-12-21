@@ -1,5 +1,6 @@
 import { AFFIXES, BASES, LOOT, SHOPS, type LootEntry } from '../content/items';
-import type { Affix, BaseItem, GameState, Item, Mods, ModKey, Player, Rarity, Slot } from './types';
+import { skillById } from '../content/skills';
+import { GEAR_SLOTS, isGearSlot, type Affix, type BaseItem, type GameState, type GearSlot, type Item, type Mods, type ModKey, type Player, type Rarity, type Slot } from './types';
 
 export const baseById: Record<string, BaseItem> = Object.fromEntries(BASES.map(b => [b.id, b]));
 export const affixById: Record<string, Affix> = Object.fromEntries(AFFIXES.map(a => [a.id, a]));
@@ -14,7 +15,7 @@ export function rand(s: GameState): number {
 }
 export const pick = <T>(s: GameState, arr: T[]): T => arr[Math.floor(rand(s) * arr.length)];
 
-const isGear = (slot: Slot) => slot === 'weapon' || slot === 'armor' || slot === 'charm';
+const isGear = (slot: Slot) => isGearSlot(slot);
 const RARITIES: Rarity[] = ['common', 'fine', 'rare', 'relic'];
 
 export function makeItem(s: GameState, baseId: string, rarity: Rarity = 'common', qty = 1): Item {
@@ -71,7 +72,7 @@ const MOD_TEXT: Record<ModKey, (n: number) => string> = {
   finesse: n => `${sign(n)} Finesse`,
   wits: n => `${sign(n)} Wits`,
   maxHp: n => `${sign(n)} max health`,
-  armor: n => `Armour ${n} (each hit you take is reduced by ${n})`,
+  armor: n => `Armour ${n} (each hit you take is reduced by ${n}, but never by more than half)`,
   bleed: n => `Hits cause ${n} bleeding`,
   burn: n => `Hits cause ${n} burning`,
   poison: n => `Hits cause ${n} poison`,
@@ -85,6 +86,8 @@ const MOD_TEXT: Record<ModKey, (n: number) => string> = {
   vsUndead: n => `${sign(n)} damage to the dead and the fog`,
   vsHuman: n => `${sign(n)} damage to people`,
   pierce: n => `Ignores ${n} armour`,
+  stride: () => 'Your first step each turn costs 1 action point less',
+  mend: n => `Healing items heal ${n} more`,
 };
 const sign = (n: number) => (n >= 0 ? `+${n}` : `${n}`);
 
@@ -108,13 +111,14 @@ export const cap = (t: string) => t[0].toUpperCase() + t.slice(1);
 // ---- Player-derived numbers -------------------------------------------------
 
 export function equipped(p: Player): Item[] {
-  return [p.weapon, p.armor, p.charm].filter((i): i is Item => !!i);
+  return GEAR_SLOTS.map(sl => p[sl]).filter((i): i is Item => !!i);
 }
+export const hasSkill = (p: Player, id: string) => !!p.skills?.includes(id);
 export function totalMods(p: Player): Mods {
   const out: Mods = {};
-  for (const it of equipped(p)) {
-    for (const [k, v] of Object.entries(itemMods(it)) as [ModKey, number][]) out[k] = (out[k] ?? 0) + v;
-  }
+  const add = (m: Mods) => { for (const [k, v] of Object.entries(m) as [ModKey, number][]) out[k] = (out[k] ?? 0) + v; };
+  for (const it of equipped(p)) add(itemMods(it));
+  for (const id of p.skills ?? []) { const m = skillById[id]?.mods; if (m) add(m); }
   return out;
 }
 export function stats(p: Player) {
@@ -147,7 +151,7 @@ export function removeFromPack(p: Player, baseId: string, qty = 1): boolean {
   const ix = p.pack.findIndex(i => i.base === baseId);
   if (ix < 0) {
     // Not in the pack: it may be the piece you are wearing or holding.
-    for (const slot of ['weapon', 'armor', 'charm'] as const) {
+    for (const slot of GEAR_SLOTS) {
       if (p[slot]?.base === baseId) { p[slot] = null; p.hp = Math.min(p.hp, stats(p).maxHp); return true; }
     }
     return false;
@@ -166,9 +170,10 @@ function rollRarity(s: GameState, w: [number, number, number, number]): Rarity {
   return 'common';
 }
 function rollEntry(s: GameState, e: LootEntry): Item {
+  const slots: Slot[] = e.pool === 'wear' ? ['head', 'hands', 'legs', 'feet'] : e.pool === 'jewel' ? ['charm', 'ring'] : Array.isArray(e.pool) ? [] : [e.pool];
   const baseId = Array.isArray(e.pool)
     ? pick(s, e.pool)
-    : pick(s, BASES.filter(b => b.slot === e.pool && !b.unique)).id;
+    : pick(s, BASES.filter(b => slots.includes(b.slot) && !b.unique)).id;
   return makeItem(s, baseId, e.w ? rollRarity(s, e.w) : 'common', e.qty ?? 1);
 }
 export function rollLoot(s: GameState, tableId: string): Item[] {
@@ -180,7 +185,10 @@ export function rollLoot(s: GameState, tableId: string): Item[] {
 export function rollPick(s: GameState, tableId: string): Item[] {
   const t = LOOT[tableId];
   if (!t) throw new Error(`Unknown loot table: ${tableId}`);
-  return [0, 1, 2].map(i => rollEntry(s, t.entries[i % t.entries.length]));
+  // With more than three kinds on offer, three of them at random.
+  const es = [...t.entries];
+  while (es.length > 3) es.splice(Math.floor(rand(s) * es.length), 1);
+  return [0, 1, 2].map(i => rollEntry(s, es[i % es.length]));
 }
 export function shopStock(s: GameState, shopId: string, day: number): Item[] {
   const have = s.shops[shopId];

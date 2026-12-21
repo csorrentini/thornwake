@@ -1,5 +1,6 @@
 // The game loop: state, conditions, effects, travel, rewind, saving.
 import { ROAD_EVENTS } from '../content/roads';
+import { ORIGIN_SKILL, SKILLS, TIER_NEED, skillById, type Skill } from '../content/skills';
 import { SCENES } from '../content/scenes';
 import { EDGES, ENDINGS, FACTION_NAMES, LOCATIONS, ORIGINS, SECRETS } from '../content/world';
 import { act as combatActRaw, enemyById, startCombat } from './combat';
@@ -8,8 +9,8 @@ import {
   regradeItem, sellPrice, shopStock, stats, upgradeItem,
 } from './items';
 import {
-  LAST_DAY, PACES, WATCHES_PER_DAY, WATCH_NAMES,
-  type Choice, type Cond, type Edge, type Effect, type GameState, type Item, type Location, type Meta,
+  GEAR_SLOTS, LAST_DAY, PACES, WATCHES_PER_DAY, WATCH_NAMES, isGearSlot,
+  type Choice, type GearSlot, type Player, type Cond, type Edge, type Effect, type GameState, type Item, type Location, type Meta,
   type Origin, type Pace, type Scene, type Snapshot, type Stat,
 } from './types';
 
@@ -60,6 +61,7 @@ export function loadSave(): boolean {
   try {
     const data = JSON.parse(raw);
     G = data.state; snapshots = data.snapshots ?? [];
+    upgradeSave(G!);
     // Journals written before story text followed the pace: correct the two lines that named a fixed day.
     const mend: [string, string][] = [
       ['The Drowned Chapel will be under water by the fourth day.', tell(G!, '{chapel|The Drowned Chapel will be under water by the # day.|The Drowned Chapel is half under water, but the water has stopped rising.}')],
@@ -136,6 +138,9 @@ export function newGame(origin: Origin, name: string, seed = Date.now(), pace: P
   const p = G.player;
   p.weapon = makeItem(G, o.weapon);
   p.armor = makeItem(G, o.armor);
+  p.feet = makeItem(G, 'worn_boots');
+  p.skills = [ORIGIN_SKILL[origin]];
+  p.pendingSkills = 0;
   for (const b of o.pack) addToPack(p, makeItem(G, b));
   p.hp = stats(p).maxHp;
   snapshots = [];
@@ -158,6 +163,7 @@ export function check(s: GameState, c: Cond): boolean {
   if ('fromDay' in c) return dayOf(s.time) >= c.fromDay;
   if ('echo' in c) return meta.echoes.includes(c.echo);
   if ('grade' in c) return s.player[c.grade]?.rarity === c.is;
+  if ('worn' in c) return !!s.player[c.worn];
   if ('watch' in c) return s.time % WATCHES_PER_DAY === c.watch;
   if ('any' in c) return c.any.some(x => check(s, x));
   return !check(s, c.not);
@@ -215,7 +221,7 @@ function gainXp(s: GameState, n: number) {
   p.xp += n;
   note(s, `+${n} experience`);
   while (p.level - 1 < LEVELS.length && p.xp >= LEVELS[p.level - 1]) {
-    p.level++; p.pendingLevels++; p.baseMaxHp += 3; p.hp += 3;
+    p.level++; p.pendingLevels++; p.pendingSkills = (p.pendingSkills ?? 0) + 1; p.baseMaxHp += 3; p.hp += 3;
     note(s, `You reached level ${p.level}.`);
   }
 }
@@ -416,6 +422,7 @@ export function rewind(index: number): void {
   const snap = snapshots[index];
   if (!snap) return;
   G = JSON.parse(snap.state);
+  upgradeSave(G!);
   snapshots.length = index + 1;
   save();
   emit();
@@ -467,7 +474,7 @@ export function equip(uid: number): void {
   if (ix < 0) return;
   const it = p.pack[ix];
   const slot = baseById[it.base].slot;
-  if (slot !== 'weapon' && slot !== 'armor' && slot !== 'charm') return;
+  if (!isGearSlot(slot)) return;
   p.pack.splice(ix, 1);
   const old = p[slot];
   p[slot] = it;
@@ -475,7 +482,7 @@ export function equip(uid: number): void {
   p.hp = Math.min(p.hp, stats(p).maxHp);
   save(); emit();
 }
-export function unequip(slot: 'weapon' | 'armor' | 'charm'): void {
+export function unequip(slot: GearSlot): void {
   const s = game();
   if (s.view === 'combat') return;
   const p = s.player;
@@ -493,7 +500,7 @@ export function useFromPack(uid: number): void {
   const it = p.pack.find(i => i.uid === uid);
   const use = it && baseById[it.base].use;
   if (!it || !use?.heal) return;
-  p.hp = Math.min(stats(p).maxHp, p.hp + use.heal);
+  p.hp = Math.min(stats(p).maxHp, p.hp + use.heal + (stats(p).mods.mend ?? 0));
   removeFromPack(p, it.base);
   save(); emit();
 }
@@ -513,6 +520,31 @@ export function levelUp(stat: Stat): void {
   p[stat]++;
   if (stat === 'might') p.hp += 2;
   save(); emit();
+}
+
+/** Skills you could learn now: not yet known, and the stat high enough. */
+export function learnable(p: Player): Skill[] {
+  return SKILLS.filter(k => !p.skills?.includes(k.id) && p[k.stat] >= TIER_NEED[k.tier]);
+}
+export function learnSkill(id: string): void {
+  const s = game();
+  const p = s.player;
+  const k = skillById[id];
+  if (!k || (p.pendingSkills ?? 0) <= 0 || !learnable(p).includes(k)) return;
+  p.pendingSkills = (p.pendingSkills ?? 0) - 1;
+  (p.skills ??= []).push(id);
+  p.hp = Math.min(p.hp + (k.mods?.maxHp ?? 0), stats(p).maxHp);
+  save(); emit();
+}
+
+/** Saves from before the new gear slots and skills: fill the gaps, and give back a skill for each level already gained. */
+function upgradeSave(s: GameState): void {
+  const p = s.player;
+  if (!p.skills) {
+    p.skills = [ORIGIN_SKILL[p.origin]];
+    p.pendingSkills = p.level - 1;
+  }
+  for (const sl of GEAR_SLOTS) if (p[sl] === undefined) p[sl] = null;
 }
 
 // ---- Shops ----------------------------------------------------------------------

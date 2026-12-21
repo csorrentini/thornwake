@@ -1,15 +1,16 @@
 import { SHOPS } from '../content/items';
 import { LOCATIONS } from '../content/world';
+import { ONCE, TIER_NEED, skillById } from '../content/skills';
 import { DIST_NAMES, type ActionInfo, actions, baseAttack, currentMove, enemyById, intent, weaponOf } from '../engine/combat';
 import {
   ENDINGS, FACTION_NAMES, ORIGINS, SECRETS,
   buy, camp, check, choose, combatAct, currentScene, dayOf, drop, enterLocation, equip, game, getMeta, getSnapshots,
   daysAllowed, hasGame, hasSave, isLost, lastDay, leaveShop, lostDay, tell, levelUp, loadSave, locById, locVisible, newGame, quitToTitle, rewind, routes,
-  sell, type ShownChoice, shownChoices, takePick, timeLabel, travel, unequip, useFromPack, visibleEdges, watchesLeft, xpForNext,
+  sell, type ShownChoice, shownChoices, learnSkill, learnable, takePick, timeLabel, travel, unequip, useFromPack, visibleEdges, watchesLeft, xpForNext,
 } from '../engine/game';
 import { BASES } from '../content/items';
 import { baseById, buyPrice, cap, countOf, itemLines, itemName, sellPrice, stats } from '../engine/items';
-import { PACES, WATCHES_PER_DAY, type Choice, type Faction, type GameState, type Item, type ModKey, type Origin, type Pace, type Player, type Scene, type Stat } from '../engine/types';
+import { PACES, WATCHES_PER_DAY, GEAR_SLOTS, SLOT_NAMES, isGearSlot, type GearSlot, type Choice, type Faction, type GameState, type Item, type ModKey, type Origin, type Pace, type Player, type Scene, type Stat } from '../engine/types';
 import { figureKeys, figureOnly, placeKeys, sceneArt } from './art';
 import { quests, questsAt } from '../engine/quests';
 import { afterRender, endTurnBeat, fxBusy } from './fx';
@@ -439,12 +440,37 @@ const STAT_HELP: Record<Stat, string> = {
   wits: 'Stronger staves. Opens lore, riddles and talk.',
 };
 function levelUpBox(s: GameState): Kid {
-  if (s.player.pendingLevels <= 0) return null;
+  const p = s.player;
+  const skillsDue = p.pendingSkills ?? 0;
+  if (p.pendingLevels <= 0 && skillsDue <= 0) return null;
+  if (p.pendingLevels > 0) {
+    return h('div', { class: 'levelup' },
+      h('div', null, h('b', null, 'You have grown.'), ' First, choose what to strengthen:'),
+      h('div', { class: 'row', style: 'margin-top:8px' }, (['might', 'finesse', 'wits'] as Stat[]).map(k =>
+        h('button', { class: 'btn', title: STAT_HELP[k], onclick: () => levelUp(k) }, `+1 ${cap(k)}`, h('div', { class: 'small muted' }, STAT_HELP[k])))),
+    );
+  }
+  const can = learnable(p);
+  if (!can.length) return null;
   return h('div', { class: 'levelup' },
-    h('div', null, h('b', null, 'You have grown.'), ' Choose what to strengthen:'),
-    h('div', { class: 'row', style: 'margin-top:8px' }, (['might', 'finesse', 'wits'] as Stat[]).map(k =>
-      h('button', { class: 'btn', title: STAT_HELP[k], onclick: () => levelUp(k) }, `+1 ${cap(k)}`, h('div', { class: 'small muted' }, STAT_HELP[k])))),
+    h('div', null, h('b', null, skillsDue > 1 ? `Learn ${skillsDue} skills.` : 'Learn a skill.'), ` Each needs its stat: tier 1 at ${TIER_NEED[1]}, tier 2 at ${TIER_NEED[2]}, tier 3 at ${TIER_NEED[3]}.`),
+    h('div', { class: 'skillpick' }, can.map(k =>
+      h('button', { class: `skillcard st-${k.stat}`, onclick: () => learnSkill(k.id) },
+        h('span', { class: 'sk-top' }, h('b', null, k.name), h('span', { class: 'sk-tag' }, `${cap(k.stat)} ${'I'.repeat(k.tier)}${k.ap != null ? ` · ${k.ap} AP` : ' · always on'}`)),
+        h('span', { class: 'sk-desc' }, k.desc)))),
   );
+}
+
+/** The skills you know, on the character screen. */
+function skillList(s: GameState): Kid {
+  const known = (s.player.skills ?? []).map(id => skillById[id]).filter(Boolean);
+  if (!known.length) return null;
+  return [
+    h('h3', null, 'Skills'),
+    h('div', { class: 'skillknown' }, known.map(k => h('div', { class: `skillrow st-${k.stat}` },
+      h('span', { class: 'sk-top' }, h('b', null, k.name), h('span', { class: 'sk-tag' }, k.ap != null ? `${k.ap} AP${k.cd === ONCE ? ' · once a fight' : k.cd ? ` · every ${k.cd + 1} turns` : ''}` : 'always on')),
+      h('span', { class: 'sk-desc' }, k.desc)))),
+  ];
 }
 
 // ---- Scene ----------------------------------------------------------------------
@@ -623,7 +649,7 @@ function actIcon(name: string): SVGElement {
 }
 
 /** Fight UI state that lives only for the screen: the item tray, the full log, and why a tap did nothing. */
-const fight = { tray: false, log: false, hint: '' };
+const fight = { tray: false as false | 'items' | 'skills', log: false, hint: '' };
 
 function combatTap(s: GameState, id: string): void {
   if (fxBusy()) return;
@@ -658,6 +684,8 @@ function combatView(s: GameState): HTMLElement {
   const items = acts.filter(a => a.id.startsWith('use:'));
   const seen = new Set<string>();
   const uniqueItems = items.filter(a => !seen.has(a.id) && seen.add(a.id));
+  const skills = acts.filter(a => a.id.startsWith('skill:'));
+  const readySkills = skills.filter(a => !a.disabled).length;
   // Nothing left worth doing: light up End turn.
   const outOfAp = acts.every(a => a.id === 'end' || a.id === 'flee' || !!a.disabled);
 
@@ -684,10 +712,13 @@ function combatView(s: GameState): HTMLElement {
       special ? btn('special', special, special.label, spSub) : null,
       btn('guard', guard, 'Guard', guard ? `Block ${3 + (st.mods.guard ?? 0)}` : ''),
     ),
-    h('div', { class: 'fightbar-row four' },
-      btn('advance', byId('advance'), 'Advance', 'One step in'),
+    h('div', { class: 'fightbar-row five' },
+      btn('advance', byId('advance'), 'Advance', byId('advance')?.ap === 0 ? 'Free step' : 'One step in'),
       back?.id === 'flee' ? btn('flee', back, 'Flee', 'Run for it') : btn('retreat', back, 'Back off', 'One step out'),
-      h('button', { class: `fbtn ${uniqueItems.length ? '' : 'off'} ${fight.tray ? 'open' : ''}`, onclick: () => { if (fxBusy()) return; if (!uniqueItems.length) { fight.hint = 'Nothing usable in your pack.'; render(); return; } fight.tray = !fight.tray; fight.hint = ''; render(); } },
+      h('button', { class: `fbtn skillbtn ${skills.length ? '' : 'off'} ${fight.tray === 'skills' ? 'open' : ''} ${readySkills ? 'has' : ''}`, onclick: () => { if (fxBusy()) return; if (!skills.length) { fight.hint = 'You have no fighting skills yet. Learn them as you level up.'; render(); return; } fight.tray = fight.tray === 'skills' ? false : 'skills'; fight.hint = ''; render(); } },
+        h('span', { class: 'fbtn-top' }, actIcon('special'), h('span', { class: 'fbtn-label' }, 'Skills')),
+        h('span', { class: 'fbtn-sub' }, skills.length ? `${readySkills} ready` : 'None')),
+      h('button', { class: `fbtn ${uniqueItems.length ? '' : 'off'} ${fight.tray === 'items' ? 'open' : ''}`, onclick: () => { if (fxBusy()) return; if (!uniqueItems.length) { fight.hint = 'Nothing usable in your pack.'; render(); return; } fight.tray = fight.tray === 'items' ? false : 'items'; fight.hint = ''; render(); } },
         h('span', { class: 'fbtn-top' }, actIcon('items'), h('span', { class: 'fbtn-label' }, 'Items')),
         h('span', { class: 'fbtn-sub' }, uniqueItems.length ? `${uniqueItems.length} kind${uniqueItems.length === 1 ? '' : 's'}` : 'None')),
       h('button', { class: `fbtn end ${outOfAp ? 'ready' : ''}`, onclick: () => combatTap(s, 'end') },
@@ -696,8 +727,14 @@ function combatView(s: GameState): HTMLElement {
     ),
   );
 
-  const tray = fight.tray && uniqueItems.length ? h('div', { class: 'ftray' },
-    h('div', { class: 'ftray-head' }, h('span', null, 'Use an item: 1 action point'), h('button', { class: 'ghostx', onclick: () => { fight.tray = false; render(); } }, 'Close')),
+  const skillTray = fight.tray === 'skills' && skills.length ? h('div', { class: 'ftray' },
+    h('div', { class: 'ftray-head' }, h('span', null, 'Skills'), h('button', { class: 'ghostx', onclick: () => { fight.tray = false; render(); } }, 'Close')),
+    skills.map(a => h('button', { class: `trayitem ${a.disabled ? 'off' : ''}`, onclick: () => combatTap(s, a.id) },
+      h('span', { class: 'ti-name' }, a.label, h('em', null, ` ${a.ap} AP`)),
+      h('span', { class: 'ti-detail' }, a.disabled ?? a.detail))),
+  ) : null;
+  const tray = skillTray ?? (fight.tray === 'items' && uniqueItems.length ? h('div', { class: 'ftray' },
+    h('div', { class: 'ftray-head' }, h('span', null, uniqueItems.some(a => a.ap === 0) ? 'Use an item: your first this turn is free' : 'Use an item: 1 action point'), h('button', { class: 'ghostx', onclick: () => { fight.tray = false; render(); } }, 'Close')),
     uniqueItems.map(a => {
       const base = a.id.slice(4);
       const n = countOf(p, base);
@@ -705,13 +742,13 @@ function combatView(s: GameState): HTMLElement {
         h('span', { class: 'ti-name' }, a.label.replace(/^Use /, ''), n > 1 && h('em', null, ` ×${n}`)),
         h('span', { class: 'ti-detail' }, a.disabled ?? a.detail));
     }),
-  ) : null;
+  ) : null);
 
   const lines = fight.log ? c.log : c.log.slice(-3);
   return h('div', { class: 'fight' },
     pic,
     h('div', { class: 'foebar' },
-      h('div', { class: 'bar enemy' }, h('div', { style: `width:${(c.ehp / e.hp) * 100}%` }), h('span', { class: 'barnum' }, `${c.ehp} / ${e.hp}`)),
+      h('div', { class: 'bar enemy' }, h('div', { style: `width:${(c.ehp / (c.emax ?? e.hp)) * 100}%` }), h('span', { class: 'barnum' }, `${c.ehp} / ${c.emax ?? e.hp}`)),
       h('div', { class: 'row tight' },
         c.earmor > 0 && h('span', { class: 'status' }, `Armour ${c.earmor}`),
         c.eblock > 0 && h('span', { class: 'status' }, `Braced ${c.eblock}`),
@@ -746,12 +783,13 @@ const MOD_NAMES: Partial<Record<ModKey, string>> = {
   bleed: 'bleeding on hit', burn: 'burning on hit', poison: 'poison on hit', leech: 'healing per hit', thorns: 'thorns',
   regen: 'healing per turn', startAp: 'first-turn action points', opening: 'first-attack damage', guard: 'Guard',
   vsBeast: 'damage to beasts', vsUndead: 'damage to the dead', vsHuman: 'damage to people', pierce: 'armour ignored',
+  stride: 'cheaper first step', mend: 'healing from items',
 };
 
 /** What changes if you equip this instead of what you are wearing. */
 function compare(p: Player, item: Item): { text: string; up: boolean }[] {
   const slot = baseById[item.base].slot;
-  if (slot !== 'weapon' && slot !== 'armor' && slot !== 'charm') return [];
+  if (!isGearSlot(slot)) return [];
   const q: Player = { ...p, [slot]: item };
   const a = stats(p), b = stats(q);
   const out: { text: string; up: boolean }[] = [];
@@ -776,7 +814,7 @@ function compare(p: Player, item: Item): { text: string; up: boolean }[] {
 function itemCard(s: GameState, item: Item, opts: { compare?: boolean; buttons?: Kid } = {}): HTMLElement {
   const base = baseById[item.base];
   const cmp = opts.compare ? compare(s.player, item) : [];
-  const isGear = base.slot === 'weapon' || base.slot === 'armor' || base.slot === 'charm';
+  const isGear = isGearSlot(base.slot);
   return h('div', { class: 'item' },
     h('div', { class: 'row spread' },
       h('div', null,
@@ -904,7 +942,7 @@ function panelOverlay(): HTMLElement {
 // ---- Inventory: equipped slots, a tabbed grid of tiles, and a detail card on tap ----
 
 type InvTab = 'all' | 'weapon' | 'armor' | 'charm' | 'supply' | 'other';
-const INV_TABS: [InvTab, string][] = [['all', 'All'], ['weapon', 'Weapons'], ['armor', 'Armour'], ['charm', 'Charms'], ['supply', 'Supplies'], ['other', 'Other']];
+const INV_TABS: [InvTab, string][] = [['all', 'All'], ['weapon', 'Weapons'], ['armor', 'Armour'], ['charm', 'Jewellery'], ['supply', 'Supplies'], ['other', 'Other']];
 const inv = { tab: 'all' as InvTab, sel: null as { where: 'pack' | 'worn' | 'shop'; uid: number } | null, shopTab: 'buy' as 'buy' | 'sell', junkAsk: false };
 
 const ITEM_ICONS: Record<string, string> = {
@@ -921,6 +959,11 @@ const ITEM_ICONS: Record<string, string> = {
   consumable: '<path d="M9 3h6M10 3v4.5L5.5 18a2 2 0 0 0 1.8 3h9.4a2 2 0 0 0 1.8-3L14 7.5V3"/><path d="M7.5 14h9"/>',
   material: '<path d="M6 9l6-6 6 6-6 12z"/><path d="M6 9h12M12 3v18"/>',
   key: '<circle cx="8" cy="8" r="4"/><path d="M11 11l9 9M16 16l2-2M18 18l2-2"/>',
+  head: '<path d="M5 15a7 7 0 0 1 14 0v3H5z"/><path d="M12 8v4M3 18h18"/>',
+  hands: '<path d="M8 21v-6l-3-4a1.5 1.5 0 0 1 2.4-1.8L9 11V5a1.5 1.5 0 0 1 3 0v5-6a1.5 1.5 0 0 1 3 0v6-4a1.5 1.5 0 0 1 3 0v8c0 3-2 5-4 7z"/>',
+  legs: '<path d="M7 3h10l-1 18h-4l-0.5-10L11 21H7z"/>',
+  feet: '<path d="M7 3h5v10l7 3c1.2.5 2 1.5 2 3v1H5V13z"/><path d="M5 17h16"/>',
+  ring: '<circle cx="12" cy="14" r="6"/><path d="M9 6l3-3 3 3-3 2z"/>',
 };
 function itemIcon(item: Item): SVGElement {
   const b = baseById[item.base];
@@ -933,9 +976,9 @@ function itemIcon(item: Item): SVGElement {
 }
 const tabOf = (item: Item): InvTab => {
   const slot = baseById[item.base].slot;
-  return slot === 'weapon' || slot === 'armor' || slot === 'charm' ? slot : slot === 'consumable' ? 'supply' : 'other';
+  return slot === 'weapon' ? 'weapon' : slot === 'charm' || slot === 'ring' ? 'charm' : isGearSlot(slot) ? 'armor' : slot === 'consumable' ? 'supply' : 'other';
 };
-const isGearItem = (item: Item) => ['weapon', 'armor', 'charm'].includes(baseById[item.base].slot);
+const isGearItem = (item: Item) => isGearSlot(baseById[item.base].slot);
 /** Damage over a whole turn: a slow weapon swings once, a quick one may swing more. */
 const turnDamage = (p: Player) => {
   const m = stats(p).mods;
@@ -945,7 +988,7 @@ const turnDamage = (p: Player) => {
 /** Better, worse, or a trade-off. Weapons go by damage over a turn, armour by armour; the rest must be better in every way. */
 function verdict(p: Player, item: Item): 'up' | 'down' | 'mixed' | null {
   if (!isGearItem(item)) return null;
-  const slot = baseById[item.base].slot as 'weapon' | 'armor' | 'charm';
+  const slot = baseById[item.base].slot as GearSlot;
   const q: Player = { ...p, [slot]: item };
   if (slot === 'weapon') { const a = turnDamage(p), b = turnDamage(q); if (a !== b) return b > a ? 'up' : 'down'; }
   if (slot === 'armor') { const a = stats(p).armor, b = stats(q).armor; if (a !== b) return b > a ? 'up' : 'down'; }
@@ -970,7 +1013,7 @@ function tile(s: GameState, item: Item, where: 'pack' | 'worn' | 'shop', extra?:
   );
 }
 
-function slotTile(s: GameState, slot: 'weapon' | 'armor' | 'charm', label: string): HTMLElement {
+function slotTile(s: GameState, slot: GearSlot, label: string): HTMLElement {
   const it = s.player[slot];
   if (!it) return h('div', { class: 'tile empty' }, h('span', { class: 'tslot' }, label), h('span', { class: 'tname muted' }, 'Nothing'));
   const el = tile(s, it, 'worn');
@@ -984,7 +1027,7 @@ function detailSheet(s: GameState): HTMLElement | null {
   if (!sel) return null;
   const p = s.player;
   const inFight = s.view === 'combat';
-  const item = sel.where === 'worn' ? [p.weapon, p.armor, p.charm].find(i => i?.uid === sel.uid)
+  const item = sel.where === 'worn' ? GEAR_SLOTS.map(sl => p[sl]).find(i => i?.uid === sel.uid)
     : sel.where === 'pack' ? p.pack.find(i => i.uid === sel.uid)
     : s.shopId ? s.shops[s.shopId].stock.find(i => i.uid === sel.uid) : undefined;
   if (!item) { inv.sel = null; return null; }
@@ -996,7 +1039,7 @@ function detailSheet(s: GameState): HTMLElement | null {
     const price = buyPrice(s.shopId!, item);
     buttons.push(btn(`Buy for ${price} gold`, () => { buy(item.uid); inv.sel = null; }, 'primary', p.gold < price));
   } else if (sel.where === 'worn') {
-    buttons.push(btn('Take off', () => { unequip(b.slot as 'weapon' | 'armor' | 'charm'); inv.sel = null; }, '', inFight));
+    buttons.push(btn('Take off', () => { unequip(b.slot as GearSlot); inv.sel = null; }, '', inFight));
   } else {
     if (s.view === 'shop' && b.slot !== 'key') buttons.push(btn(`Sell for ${sellPrice({ ...item, qty: 1 })} gold`, () => { sell(item.uid); if (!p.pack.includes(item)) inv.sel = null; }, 'primary'));
     if (isGearItem(item)) buttons.push(btn('Equip', () => { equip(item.uid); inv.sel = null; }, s.view === 'shop' ? '' : 'primary', inFight));
@@ -1010,13 +1053,13 @@ function detailSheet(s: GameState): HTMLElement | null {
         h('span', { class: 'dicon' }, itemIcon(item)),
         h('div', null,
           h('div', { class: `name r-${item.rarity}` }, itemName(item), (item.qty ?? 1) > 1 && h('span', { class: 'muted' }, ` ×${item.qty}`)),
-          h('div', { class: 'tag' }, item.rarity === 'common' ? b.slot : `${item.rarity} ${b.slot}`, sel.where === 'worn' ? ' · equipped' : ''),
+          h('div', { class: 'tag' }, (() => { const kind = isGearSlot(b.slot) ? SLOT_NAMES[b.slot].toLowerCase() : b.slot; return item.rarity === 'common' ? kind : `${item.rarity} ${kind}`; })(), sel.where === 'worn' ? ' · equipped' : ''),
         ),
         h('button', { class: 'ghostx', onclick: close }, 'Close'),
       ),
       h('div', { class: 'lines' }, itemLines(item).map(l => h('div', { class: l === b.desc ? 'desc' : '' }, l))),
       isGearItem(item) && sel.where !== 'worn' && h('div', { class: 'cmp' },
-        h('div', { class: 'slotlabel' }, `Compared with ${p[b.slot as 'weapon' | 'armor' | 'charm'] ? itemName(p[b.slot as 'weapon' | 'armor' | 'charm']!) : 'nothing'}`),
+        h('div', { class: 'slotlabel' }, `Compared with ${p[b.slot as GearSlot] ? itemName(p[b.slot as GearSlot]!) : 'nothing'}`),
         cmp.length ? cmp.map(d => h('div', { class: d.up ? 'up' : 'down' }, `${d.up ? '▲' : '▼'} ${d.text}`)) : h('div', { class: 'muted' }, 'No change'),
       ),
       inFight && sel.where !== 'shop' && h('p', { class: 'muted small' }, 'You cannot change equipment in the middle of a fight.'),
@@ -1033,7 +1076,7 @@ function invTabs(items: Item[]): HTMLElement {
 }
 const inTab = (items: Item[]) => (inv.tab === 'all' ? items : items.filter(i => tabOf(i) === inv.tab));
 const sortItems = (items: Item[]) => {
-  const order = ['weapon', 'armor', 'charm', 'consumable', 'material', 'key'];
+  const order = [...GEAR_SLOTS, 'consumable', 'material', 'key'];
   const rank = ['unique', 'relic', 'rare', 'fine', 'common'];
   return [...items].sort((x, y) => order.indexOf(baseById[x.base].slot) - order.indexOf(baseById[y.base].slot) || rank.indexOf(x.rarity) - rank.indexOf(y.rarity) || itemName(x).localeCompare(itemName(y)));
 };
@@ -1054,7 +1097,8 @@ function packBody(s: GameState): Kid {
       h('span', null, h('b', null, baseAttack(p)), ` Damage (${wp.ap} AP)`),
     ),
     h('div', { class: 'small muted', style: 'margin:-2px 0 10px' }, next ? `Level ${p.level} · ${p.xp} / ${next} experience to the next` : `Level ${p.level}`),
-    h('div', { class: 'slots' }, slotTile(s, 'weapon', 'Weapon'), slotTile(s, 'armor', 'Armour'), slotTile(s, 'charm', 'Charm')),
+    h('div', { class: 'slots eight' }, GEAR_SLOTS.map(sl => slotTile(s, sl, SLOT_NAMES[sl]))),
+    skillList(s),
     h('h3', null, 'Pack'),
     items.length === 0 ? h('p', { class: 'muted' }, 'Empty.') : [
       invTabs(items),
@@ -1122,14 +1166,16 @@ function codexBody(): Kid {
 }
 
 // Escape closes whatever is open on top.
-// In a fight, keys for the action bar: A attack, S special, G guard, W/D advance, Q back off or flee, I items, E or Enter end turn.
+// In a fight, keys for the action bar: A attack, S special, G guard, W/D advance, Q back off or flee, K skills, I items, E or Enter end turn.
 const FIGHT_KEYS: Record<string, string> = { a: 'attack', s: 'special', g: 'guard', w: 'advance', d: 'advance', q: 'back', e: 'end', enter: 'end' };
 window.addEventListener('keydown', e => {
   if (!hasGame() || game().view !== 'combat' || ui.panel || ui.lightbox || e.ctrlKey || e.metaKey || e.altKey) return;
   const k = e.key.toLowerCase();
-  if (k === 'i') { fight.tray = !fight.tray; render(); return; }
+  if (k === 'i') { fight.tray = fight.tray === 'items' ? false : 'items'; render(); return; }
+  if (k === 'k') { fight.tray = fight.tray === 'skills' ? false : 'skills'; render(); return; }
   if (/^[1-9]$/.test(k) && fight.tray) {
-    const items = [...new Set(actions(game()).filter(a => a.id.startsWith('use:')).map(a => a.id))];
+    const pre = fight.tray === 'skills' ? 'skill:' : 'use:';
+    const items = [...new Set(actions(game()).filter(a => a.id.startsWith(pre)).map(a => a.id))];
     if (items[+k - 1]) combatTap(game(), items[+k - 1]);
     return;
   }

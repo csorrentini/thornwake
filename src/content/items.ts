@@ -133,10 +133,11 @@ export const AFFIXES: Affix[] = [
 ];
 
 /** Rarity weights: [common, fine, rare, relic]. */
-export interface LootEntry { pool: Slot | string[]; w?: [number, number, number, number]; qty?: number }
+/** 'wear' is any head, hands, legs or feet piece; 'jewel' a neck charm or a ring. */
+export interface LootEntry { pool: Slot | 'wear' | 'jewel' | string[]; w?: [number, number, number, number]; qty?: number }
 export interface LootTable { entries: LootEntry[]; gold?: [number, number] }
 
-const GEARPOOL: LootEntry['pool'][] = ['weapon', 'armor', 'charm'];
+const GEARPOOL: LootEntry['pool'][] = ['weapon', 'armor', 'wear', 'jewel'];
 const gearEntries = (wt: [number, number, number, number]): LootEntry[] => GEARPOOL.map(pool => ({ pool, w: wt }));
 
 export const LOOT: Record<string, LootTable> = {
@@ -203,6 +204,10 @@ import { GLASS_FROM, HUNT_BASES, UNIQUE_HINTS } from './hunts';
 BASES.push(...MORE_BASES, ...HUNT_BASES);
 for (const b of BASES) if (UNIQUE_HINTS[b.id]) b.hint = UNIQUE_HINTS[b.id];
 AFFIXES.push(...MORE_AFFIXES);
+import { GEAR_AFFIXES, GEAR_BASES, widenAffixes } from './gear';
+BASES.push(...GEAR_BASES);
+AFFIXES.push(...GEAR_AFFIXES);
+widenAffixes(AFFIXES);
 
 Object.assign(LOOT, {
   river: { entries: [{ pool: ['river_pearl'] }, { pool: ['fish_knife', 'trident', 'kris'], w: [30, 50, 20, 0] }] },
@@ -250,3 +255,26 @@ Object.assign(SHOPS, {
     random: [{ pool: 'weapon', w: [30, 45, 20, 5] }, { pool: 'armor', w: [30, 45, 20, 5] }, { pool: 'charm', w: [30, 45, 20, 5] }], markup: 1.3,
   },
 } satisfies Record<string, ShopDef>);
+
+// ---- Head, hands, legs, feet and rings ------------------------------------------
+const WEAR_W: [number, number, number, number] = [10, 55, 30, 5];
+SHOPS.keep_smith.random.push({ pool: 'wear', w: WEAR_W }, { pool: 'wear', w: WEAR_W });
+SHOPS.keep_smith.fixed.push('kettle_hat', 'hobnail_boots');
+SHOPS.ford_market.fixed.push('leather_cap', 'wool_breeches', 'copper_ring');
+SHOPS.nan.random.push({ pool: 'jewel', w: [10, 50, 35, 5] });
+SHOPS.nan.fixed.push('bone_ring');
+SHOPS.reed_market.random.push({ pool: 'wear', w: [20, 50, 25, 5] });
+SHOPS.reed_market.fixed.push('waders');
+SHOPS.poachers.random.push({ pool: 'wear', w: [20, 55, 25, 0] });
+SHOPS.poachers.fixed.push('soft_boots', 'archer_gloves', 'wolf_hood');
+SHOPS.kiln.random.push({ pool: 'jewel', w: [20, 50, 25, 5] });
+SHOPS.ferry.random.push({ pool: 'wear', w: [20, 50, 25, 5] });
+SHOPS.farm.random.push({ pool: 'wear', w: [30, 50, 20, 0] });
+SHOPS.farm.fixed.push('padded_hose', 'work_gloves');
+SHOPS.peddler.random.push({ pool: 'wear', w: [30, 45, 20, 5] }, { pool: 'jewel', w: [30, 45, 20, 5] });
+LOOT.enforcer.entries.push({ pool: 'wear', w: [30, 55, 15, 0] });
+LOOT.deserter.entries.push({ pool: 'wear', w: [60, 40, 0, 0] });
+LOOT.captain.entries.push({ pool: 'wear', w: [0, 40, 50, 10] });
+LOOT.guardian.entries.push({ pool: 'wear', w: [0, 20, 60, 20] });
+LOOT.shade.entries.push({ pool: 'jewel', w: [0, 30, 50, 20] });
+LOOT.elite.entries.push({ pool: 'wear', w: [0, 10, 50, 40] }, { pool: 'jewel', w: [0, 10, 50, 40] });

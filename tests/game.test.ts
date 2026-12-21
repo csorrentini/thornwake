@@ -237,11 +237,17 @@ describe('playthrough', () => {
     s.player.pack.push({ ...makeItem(s, 'ore'), qty: 4 }, { ...makeItem(s, 'pall_glass'), qty: 3 });
     pick('Leave'); go('thornwood'); pick('Leave'); go('tower'); pick('Leave'); go('keep');
     pick('Visit the forge');
-    pick('Reforge your weapon to Fine'); expect(game().player.weapon!.rarity).toBe('fine');
-    pick('Reforge your weapon to Rare'); expect(game().player.weapon!.rarity).toBe('rare');
-    pick('Reforge your weapon to Relic'); expect(game().player.weapon!.rarity).toBe('relic');
+    pick('Have him work on your weapon');
+    pick('Reforge it to Fine'); expect(game().player.weapon!.rarity).toBe('fine');
+    pick('Reforge it to Rare'); expect(game().player.weapon!.rarity).toBe('rare');
+    pick('Reforge it to Relic'); expect(game().player.weapon!.rarity).toBe('relic');
     expect(game().player.weapon!.prefix && game().player.weapon!.suffix).toBeTruthy();
-    expect(shownChoices(game(), currentScene()!).some(c => c.text.startsWith('Reforge your weapon'))).toBe(false);
+    expect(shownChoices(game(), currentScene()!).some(c => c.text.startsWith('Reforge it'))).toBe(false);
+    // Any worn piece can go on the anvil: the boots every journey starts in.
+    pick('Back to the forge'); pick('Have him work on something you wear');
+    expect(shownChoices(game(), currentScene()!).some(c => c.text === 'The hands piece')).toBe(false);
+    pick('The feet piece'); pick('Temper it');
+    expect(game().player.feet!.extra?.length).toBe(1);
   });
 
   it('the Pall ends the run when time runs out', () => {
@@ -378,4 +384,54 @@ describe('items', () => {
     for (let i = 0; i < 200; i++) names.add(itemName(makeItem(game(), 'falchion', 'rare')));
     expect(names.size).toBeGreaterThan(50);
   });
+
+  it('eight gear slots, skills learned on levelling, and skills in a fight', async () => {
+    const { actions, act, startCombat } = await import('../src/engine/combat');
+    const { equip, learnSkill, learnable } = await import('../src/engine/game');
+    const { addToPack, stats, makeItem: mk } = await import('../src/engine/items');
+    setMeta({});
+    newGame('sellsword', 'Test', 7);
+    const s = game(); const p = s.player;
+    // Every journey starts in boots, knowing one skill.
+    expect(p.feet?.base).toBe('worn_boots');
+    expect(p.skills).toEqual(['bash']);
+    // A ring and gloves go to their own slots.
+    const ring = mk(s, 'garnet_ring'); const gloves = mk(s, 'gauntlets');
+    addToPack(p, ring); addToPack(p, gloves);
+    const dmg0 = stats(p).mods.dmg ?? 0;
+    equip(ring.uid); equip(gloves.uid);
+    expect(p.ring?.uid).toBe(ring.uid); expect(p.hands?.uid).toBe(gloves.uid);
+    expect(stats(p).mods.dmg).toBe(dmg0 + 2);
+    // A level brings a stat and a skill; tier 2 needs the stat at 5.
+    p.pendingLevels = 1; p.pendingSkills = 1;
+    expect(learnable(p).some(k => k.id === 'second_wind')).toBe(false);
+    p.might = 5;
+    learnSkill('second_wind');
+    expect(p.skills).toContain('second_wind'); expect(p.pendingSkills).toBe(0);
+    // In a fight: Shoulder Charge staggers, Second Wind heals once a fight.
+    startCombat(s, 'deserter', 'ford', undefined, 0);
+    act(s, 'skill:bash');
+    expect(s.combat!.es.stagger).toBe(1);
+    expect(actions(s).find(a => a.id === 'skill:bash')!.disabled).toMatch(/Ready in/);
+    p.hp = 5; act(s, 'skill:second_wind');
+    expect(p.hp).toBeGreaterThan(5);
+    expect(actions(s).find(a => a.id === 'skill:second_wind')!.disabled).toBe('Used this fight');
+  });
+
+  it('armour stops at most half a blow, and enemies grow with your level', async () => {
+    const { intent, startCombat } = await import('../src/engine/combat');
+    setMeta({});
+    newGame('sellsword', 'Test', 8);
+    const s = game();
+    startCombat(s, 'deserter', 'ford', undefined, 0);
+    const lvl1 = s.combat!.emax!;
+    s.player.armor = makeItem(s, 'plate_cuirass', 'relic');
+    s.player.level = 5;
+    startCombat(s, 'deserter', 'ford', undefined, 0);
+    expect(s.combat!.emax!).toBeGreaterThan(lvl1);
+    // Even relic plate leaves a blow landing.
+    s.combat!.moveIx = ENEMIES.find(e => e.id === 'deserter')!.moves.findIndex(m => m.dmg);
+    expect(intent(s).effect).toMatch(/You will take [1-9]/);
+  });
 });
+

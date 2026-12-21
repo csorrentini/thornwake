@@ -1,6 +1,6 @@
 // Legendary hunts and the Keep forge. Merged into the item and scene lists by items.ts and scenes.ts.
 // Each hunt is three pieces in three places and a maker to join them, with a choice about what to do with the result.
-import type { BaseItem, Choice, Scene } from '../engine/types';
+import { GEAR_SLOTS, SLOT_NAMES, type BaseItem, type Choice, type GearSlot, type Scene } from '../engine/types';
 
 const key = (id: string, name: string, desc: string): BaseItem => ({ id, name, slot: 'key', value: 0, desc });
 
@@ -58,7 +58,42 @@ const J = {
   staff: 'Emberwake: lightning heartwood from the Hollow Oak, the axle pin of the Old Mill, a coal from the Crossroads Shrine. Ysa will fire it in the seventh kiln.',
 };
 
+const FORGE_WORDS: Record<GearSlot, [string, string]> = {
+  weapon: ['your weapon', 'He sights down it, then tests the edge with his thumb.'],
+  head: ['your helm or hood', 'He turns it on his fist like a head.'],
+  armor: ['your body armour', 'He hangs it on the dummy by the bellows and walks round it twice.'],
+  hands: ['your gloves', 'He works the fingers one by one.'],
+  legs: ['your leg-pieces', 'He lays them across the anvil and grunts.'],
+  feet: ['your boots', 'He knocks the heels together and listens.'],
+  charm: ['what you wear at your neck', 'He holds it to the light and says nothing for a while.'],
+  ring: ['your ring', 'He rolls it across his palm. "Small work. Fiddly work."'],
+};
+/** One bench per piece you can wear: temper it, or reforge it a grade higher. */
+function forgeScene(sl: GearSlot): Scene {
+  const [what, look] = FORGE_WORDS[sl];
+  return {
+    id: `forge_${sl}`, title: 'At the Anvil',
+    text: `You hand Hod ${what}. ${look}\n\n"Temper it and it gains a property. Reforge it and it becomes a better thing than it was. Not both at once, and not for free."`,
+    choices: [
+      { text: 'Temper it: a new property (1 ore, 15 gold)', if: [{ worn: sl }, { has: 'ore' }, { gold: 15 }], do: [{ take: 'ore' }, { gold: -15 }, { upgrade: sl }] },
+      { text: 'Reforge it to Fine (2 ore, 20 gold)', if: [{ grade: sl, is: 'common' }, { has: 'ore', n: 2 }, { gold: 20 }], do: [{ take: 'ore', qty: 2 }, { gold: -20 }, { regrade: sl }] },
+      { text: 'Reforge it to Rare (1 Pall-glass, 40 gold)', if: [{ grade: sl, is: 'fine' }, { has: 'pall_glass' }, { gold: 40 }], do: [{ take: 'pall_glass' }, { gold: -40 }, { regrade: sl }] },
+      { text: 'Reforge it to Relic (2 Pall-glass, 80 gold)', if: [{ grade: sl, is: 'rare' }, { has: 'pall_glass', n: 2 }, { gold: 80 }], do: [{ take: 'pall_glass', qty: 2 }, { gold: -80 }, { regrade: sl }] },
+      { text: 'Back to the forge', goto: 'keep_forge' },
+    ],
+  };
+}
+
 export const HUNT_SCENES: Scene[] = [
+  ...GEAR_SLOTS.map(forgeScene),
+  {
+    id: 'keep_forge_gear', title: 'The Keep Forge',
+    text: 'Hod wipes his hand on his apron. "Show me, then. One piece at a time."',
+    choices: [
+      ...GEAR_SLOTS.filter(sl => sl !== 'weapon').map(sl => ({ text: `The ${SLOT_NAMES[sl].toLowerCase()} piece`, if: [{ worn: sl }], goto: `forge_${sl}` })),
+      { text: 'Back to the forge', goto: 'keep_forge' },
+    ],
+  },
   // ------------------------------------------------------------------ The Keep forge
   {
     id: 'keep_forge', title: 'The Keep Forge',
@@ -68,14 +103,8 @@ export const HUNT_SCENES: Scene[] = [
     ],
     choices: [
       { text: 'Look over what he has for sale', shop: 'keep_smith' },
-      { text: 'Temper your weapon: a new property (1 ore, 15 gold)', if: [{ has: 'ore' }, { gold: 15 }], do: [{ take: 'ore' }, { gold: -15 }, { upgrade: 'weapon' }] },
-      { text: 'Fit your armour: a new property (1 ore, 15 gold)', if: [{ has: 'ore' }, { gold: 15 }], do: [{ take: 'ore' }, { gold: -15 }, { upgrade: 'armor' }] },
-      { text: 'Reforge your weapon to Fine (2 ore, 20 gold)', if: [{ grade: 'weapon', is: 'common' }, { has: 'ore', n: 2 }, { gold: 20 }], do: [{ take: 'ore', qty: 2 }, { gold: -20 }, { regrade: 'weapon' }] },
-      { text: 'Reforge your weapon to Rare (1 Pall-glass, 40 gold)', if: [{ grade: 'weapon', is: 'fine' }, { has: 'pall_glass' }, { gold: 40 }], do: [{ take: 'pall_glass' }, { gold: -40 }, { regrade: 'weapon' }] },
-      { text: 'Reforge your weapon to Relic (2 Pall-glass, 80 gold)', if: [{ grade: 'weapon', is: 'rare' }, { has: 'pall_glass', n: 2 }, { gold: 80 }], do: [{ take: 'pall_glass', qty: 2 }, { gold: -80 }, { regrade: 'weapon' }] },
-      { text: 'Reforge your armour to Fine (2 ore, 20 gold)', if: [{ grade: 'armor', is: 'common' }, { has: 'ore', n: 2 }, { gold: 20 }], do: [{ take: 'ore', qty: 2 }, { gold: -20 }, { regrade: 'armor' }] },
-      { text: 'Reforge your armour to Rare (1 Pall-glass, 40 gold)', if: [{ grade: 'armor', is: 'fine' }, { has: 'pall_glass' }, { gold: 40 }], do: [{ take: 'pall_glass' }, { gold: -40 }, { regrade: 'armor' }] },
-      { text: 'Reforge your armour to Relic (2 Pall-glass, 80 gold)', if: [{ grade: 'armor', is: 'rare' }, { has: 'pall_glass', n: 2 }, { gold: 80 }], do: [{ take: 'pall_glass', qty: 2 }, { gold: -80 }, { regrade: 'armor' }] },
+      { text: 'Have him work on your weapon', goto: 'forge_weapon' },
+      { text: 'Have him work on something you wear', goto: 'keep_forge_gear' },
       { text: 'Ask what he would make, if he could make anything', once: 'hod_asked', goto: 'hunt_hod' },
       { text: 'Have him join the Ninth Crown (1 Pall-glass, 30 gold)', if: [{ flag: 'hunt_crown' }, { notFlag: 'crown_made' }, { has: 'crown_band' }, { has: 'crown_points' }, { has: 'crown_stone' }, { has: 'pall_glass' }, { gold: 30 }], goto: 'hunt_crown_made' },
       { text: 'Have him rivet the First Lantern Harness (2 ore, 30 gold)', if: [{ flag: 'hunt_harness' }, { notFlag: 'harness_made' }, { has: 'harness_plate' }, { has: 'harness_pauldrons' }, { has: 'harness_clasp' }, { has: 'ore', n: 2 }, { gold: 30 }], goto: 'hunt_harness_made' },
