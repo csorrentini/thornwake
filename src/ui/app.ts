@@ -5,11 +5,11 @@ import {
   ENDINGS, FACTION_NAMES, ORIGINS, SECRETS,
   buy, camp, check, choose, combatAct, currentScene, dayOf, drop, enterLocation, equip, game, getMeta, getSnapshots,
   daysAllowed, hasGame, hasSave, isLost, lastDay, leaveShop, lostDay, tell, levelUp, loadSave, locById, locVisible, newGame, quitToTitle, rewind, routes,
-  sell, shownChoices, takePick, timeLabel, travel, unequip, useFromPack, visibleEdges, watchesLeft, xpForNext,
+  sell, type ShownChoice, shownChoices, takePick, timeLabel, travel, unequip, useFromPack, visibleEdges, watchesLeft, xpForNext,
 } from '../engine/game';
 import { BASES } from '../content/items';
 import { baseById, buyPrice, cap, countOf, itemLines, itemName, sellPrice, stats } from '../engine/items';
-import { PACES, WATCHES_PER_DAY, type Faction, type GameState, type Item, type ModKey, type Origin, type Pace, type Player, type Stat } from '../engine/types';
+import { PACES, WATCHES_PER_DAY, type Choice, type Faction, type GameState, type Item, type ModKey, type Origin, type Pace, type Player, type Scene, type Stat } from '../engine/types';
 import { figureKeys, figureOnly, placeKeys, sceneArt } from './art';
 import { quests, questsAt } from '../engine/quests';
 import { afterRender, endTurnBeat, fxBusy } from './fx';
@@ -449,26 +449,96 @@ function levelUpBox(s: GameState): Kid {
 
 // ---- Scene ----------------------------------------------------------------------
 
+// ---- Choices by kind: each gets an icon, and places lay them out as a hub of tiles ----
+
+type ChoiceKind = 'leave' | 'trade' | 'fight' | 'rest' | 'train' | 'work' | 'forge' | 'read' | 'search' | 'talk' | 'echo' | 'go';
+const KIND_ICONS: Record<ChoiceKind, string> = {
+  leave: '<path d="M14 4h5v16h-5"/><path d="M10 8l-4 4 4 4M6 12h9"/>',
+  trade: '<path d="M6 8h12l-1 12H7z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/>',
+  fight: '<path d="M4 4l9 9M13 13l2 2M15 15l3-3M15 15l-3 3M20 4l-9 9M11 13l-2 2M9 15l-3-3M9 15l3 3"/>',
+  rest: '<path d="M20 15a8 8 0 1 1-9-11 6.5 6.5 0 0 0 9 11z"/>',
+  train: '<path d="M4 10v4M20 10v4M7 7v10M17 7v10M7 12h10"/>',
+  work: '<circle cx="12" cy="12" r="8"/><path d="M12 8v8M9.5 10h4a1.5 1.5 0 0 1 0 3h-3a1.5 1.5 0 0 0 0 3h4"/>',
+  forge: '<path d="M4 14h11c0 3-2 5-5 5H8M7 19v2M14 21v-2"/><path d="M14 10l6-6M16 4l4 4"/>',
+  read: '<path d="M6 3h11a2 2 0 0 1 2 2v14l-3-2-3 2-3-2-3 2V5"/><path d="M9 8h6M9 12h6"/>',
+  search: '<circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/>',
+  talk: '<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/>',
+  echo: '<path d="M12 3l2.4 6.6L21 12l-6.6 2.4L12 21l-2.4-6.6L3 12l6.6-2.4z"/>',
+  go: '<path d="M6 21V9a6 6 0 0 1 12 0v12"/><path d="M3 21h18M14.5 14v1"/>',
+};
+function kindIcon(kind: ChoiceKind): SVGElement {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  el.setAttribute('viewBox', '0 0 24 24');
+  el.setAttribute('class', 'icon');
+  el.setAttribute('aria-hidden', 'true');
+  el.innerHTML = KIND_ICONS[kind];
+  return el;
+}
+function choiceKind(ch: Choice, shownText: string, echo: boolean): ChoiceKind {
+  const t = shownText;
+  const effects = (ch.do ?? []).map(e => Object.keys(e)[0]);
+  if (echo) return 'echo';
+  if (ch.goto === 'map') return 'leave';
+  if (ch.shop) return 'trade';
+  if (ch.combat) return 'fight';
+  if (effects.includes('healFull')) return 'rest';
+  if (effects.includes('stat')) return 'train';
+  if (/forge/i.test(t)) return 'forge';
+  if (/^Read\b/.test(t)) return 'read';
+  if (effects.includes('time') && effects.includes('gold') && !effects.some(e => ['loot', 'pickLoot', 'give'].includes(e))) return 'work';
+  if (effects.some(e => ['loot', 'pickLoot'].includes(e)) || /^(Search|Dig|Forage|Gather|Pick|Break|Haul|Climb to|Lift|Reach|Look for|Sound|Find the|Knock)\b/.test(t)) return 'search';
+  if (/^(Ask|Talk|Speak|Call|Find|Sit with|Give|Bring|Hold up|Answer|Show|Make the|Let the|Say|Have (her|him)|Pay Nan|Claim)\b/.test(t) || /^"/.test(t)) return 'talk';
+  return 'go';
+}
+
+/** Places whose long description has been read once, so later visits open short. */
+const SEEN_KEY = 'thornwake.seen';
+const seenHubs = new Set<string>((() => { try { return JSON.parse(localStorage.getItem(SEEN_KEY) ?? '[]') as string[]; } catch { return []; } })());
+const hubOpen = new Set<string>();
+
+function choiceButton(s: GameState, scene: Scene, c: ShownChoice, tileMode: boolean): HTMLElement {
+  const ch = scene.choices[c.index];
+  const text = tell(s, c.echo ? c.text.replace(/^✦\s*/, '') : c.text);
+  const kind = choiceKind(ch, text, c.echo);
+  return h('button', { class: `${tileMode ? 'hubtile' : 'choice'} k-${kind} ${c.echo ? 'echo' : ''} ${kind === 'leave' ? 'leave' : ''}`, disabled: !!c.locked, onclick: () => choose(c.index) },
+    h('span', { class: 'mark' }, kindIcon(kind)),
+    h('span', { class: 'ctext' }, text,
+      c.locked ? h('span', { class: 'tag no' }, c.locked) : c.tags.map(t => h('span', { class: 'tag ok' }, t))),
+  );
+}
+
 function sceneView(s: GameState): HTMLElement {
   const scene = currentScene()!;
   const extra = (scene.also ?? []).filter(a => a.if.every(c => check(s, c))).map(a => tell(s, a.text));
   const loc = locById[s.location];
   const road = scene.id === 'intro' || scene.id.startsWith('ambush');
-  return h('div', { class: 'scene' },
-    banner(scene.id === 'intro' ? 'road' : s.location, scene.title ?? loc.name, {
-      lost: isLost(s, loc), danger: scene.id.startsWith('ambush'), sub: road ? undefined : loc.name !== scene.title ? loc.name : undefined,
-      figure: sceneFigure(s, scene.id), full: `scene-${scene.id}`, time: s.time,
-    }),
-    levelUpBox(s),
-    prose([tell(s, scene.text), ...extra].join('\n\n'), 'dropcap'),
+  // A place's own scene is a hub: a short description, and its options as tiles.
+  const hub = scene.id === loc.scene;
+  const shown = shownChoices(s, scene);
+  const pic = banner(scene.id === 'intro' ? 'road' : s.location, scene.title ?? loc.name, {
+    lost: isLost(s, loc), danger: scene.id.startsWith('ambush'), sub: road ? undefined : loc.name !== scene.title ? loc.name : undefined,
+    figure: sceneFigure(s, scene.id), full: `scene-${scene.id}`, time: s.time,
+  });
+  if (!hub) {
+    return h('div', { class: 'scene' }, pic, levelUpBox(s),
+      prose([tell(s, scene.text), ...extra].join('\n\n'), 'dropcap'),
+      notesBox(s), orn(),
+      h('div', { class: 'choices' }, shown.map(c => choiceButton(s, scene, c, false))));
+  }
+  const firstTime = !seenHubs.has(scene.id);
+  if (firstTime) { seenHubs.add(scene.id); try { localStorage.setItem(SEEN_KEY, JSON.stringify([...seenHubs])); } catch { /* private mode */ } }
+  const open = firstTime || hubOpen.has(scene.id);
+  const main = shown.filter(c => scene.choices[c.index].goto !== 'map');
+  const leave = shown.filter(c => scene.choices[c.index].goto === 'map');
+  const todo = questsAt(s)[loc.id] ?? [];
+  return h('div', { class: 'scene hub' }, pic, levelUpBox(s),
+    open ? prose(tell(s, scene.text), 'dropcap') : h('div', { class: 'prose hubline' }, h('p', null, tell(s, scene.text).split('\n\n')[0])),
+    !firstTime && h('button', { class: 'morebtn', onclick: () => { if (hubOpen.has(scene.id)) hubOpen.delete(scene.id); else hubOpen.add(scene.id); render(); } }, open ? 'Show less' : 'Read the whole description'),
+    extra.length > 0 && h('div', { class: 'hubnow' }, extra.map(x => h('p', null, x))),
     notesBox(s),
-    orn(),
-    h('div', { class: 'choices' }, shownChoices(s, scene).map(c =>
-      h('button', { class: `choice ${c.echo ? 'echo' : ''}`, disabled: !!c.locked, onclick: () => choose(c.index) },
-        h('span', { class: 'mark' }, c.echo ? '✦' : '◆'),
-        h('span', { class: 'ctext' }, tell(s, c.echo ? c.text.replace(/^✦\s*/, '') : c.text),
-          c.locked ? h('span', { class: 'tag no' }, c.locked) : c.tags.map(t => h('span', { class: 'tag ok' }, t))),
-      ))),
+    todo.length > 0 && h('div', { class: 'hubtodo' }, todo.map(q => h('div', null, h('span', { class: 'qmark' }, '◆'), q.text))),
+    h('div', { class: 'hubgrid' }, main.map(c => choiceButton(s, scene, c, true))),
+    leave.map(c => choiceButton(s, scene, c, false)),
   );
 }
 

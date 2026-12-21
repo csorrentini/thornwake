@@ -531,3 +531,36 @@ button { touch-action: manipulation; }
   .tname { font-size: 12.5px; }
 }
 .tup.mixed { color: var(--muted); font-size: 9px; top: 7px; }
+
+/* ---- Choice icons, and places as hubs of tiles ---- */
+.choice .mark { transform: none; align-self: center; display: flex; }
+.choice .mark .icon, .hubtile .mark .icon { width: 19px; height: 19px; fill: none; stroke: var(--gilt); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.choice:hover:not(:disabled) .mark .icon, .hubtile:hover:not(:disabled) .mark .icon { stroke: var(--ember); }
+.choice.echo .mark .icon, .hubtile.echo .mark .icon { stroke: var(--echo); }
+.choice.leave { margin-top: 10px; justify-content: center; border-color: var(--gilt-dim); }
+.choice.leave .ctext { flex: none; }
+.hub .hubline p { margin: 0; }
+.morebtn { background: none; border: none; padding: 2px 0 6px; color: var(--ember); font-size: 13.5px; text-decoration: underline; text-underline-offset: 3px; }
+.hubnow { margin: 4px 0 8px; padding-left: 12px; border-left: 2px solid var(--gilt-dim); font-family: var(--serif); font-size: 17px; font-style: italic; color: #d9ccb6; }
+.hubnow p { margin: 4px 0; }
+.hubtodo { margin: 0 0 10px; font-size: 14px; color: var(--ember); display: flex; flex-direction: column; gap: 3px; }
+.hubtodo div { display: flex; gap: 8px; align-items: baseline; }
+.hubgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; margin-top: 8px; }
+.hubtile { display: flex; gap: 10px; align-items: flex-start; text-align: left; min-height: 64px; padding: 11px 12px; background: linear-gradient(#231c17, #1a1613); border: 1px solid var(--line); border-radius: 5px; color: var(--text); font-family: var(--serif); font-size: 16.5px; line-height: 1.25; touch-action: manipulation; transition: border-color 0.12s, transform 0.08s; }
+.hubtile .mark { display: flex; flex: none; width: 32px; height: 32px; align-items: center; justify-content: center; border-radius: 50%; background: rgba(227, 154, 76, 0.08); border: 1px solid var(--gilt-dim); }
+.hubtile .ctext { padding-top: 5px; }
+.hubtile .tag { margin: 5px 6px 0 0; display: inline-block; }
+.hubtile:hover:not(:disabled) { border-color: var(--ember); }
+.hubtile:active:not(:disabled) { transform: scale(0.98); }
+.hubtile:disabled { opacity: 0.55; }
+.hubtile.k-fight { border-color: #5a3127; } .hubtile.k-fight .mark { border-color: #7a3a2e; background: rgba(214, 106, 82, 0.1); } .hubtile.k-fight .mark .icon { stroke: var(--danger); }
+.hubtile.k-trade .mark .icon, .hubtile.k-work .mark .icon { stroke: #e9c46a; }
+.hubtile.k-rest .mark .icon, .hubtile.k-train .mark .icon { stroke: var(--good); }
+.hubtile.k-talk .mark .icon { stroke: var(--fine); }
+.hubtile.echo { border-color: #6f5c28; } .hubtile.echo .ctext { color: var(--echo); }
+@media (max-width: 560px) {
+  .hubgrid { grid-template-columns: 1fr 1fr; gap: 6px; }
+  .hubtile { flex-direction: column; gap: 6px; padding: 10px; font-size: 15px; min-height: 92px; }
+  .hubtile .ctext { padding-top: 0; }
+  .hubtile .mark { width: 30px; height: 30px; }
+}
