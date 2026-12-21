@@ -274,6 +274,8 @@ export interface GameState {
   /** Result lines from the last choice ("+12 gold"). */
   notes: string[];
   flags: Record<string, true>;
+  /** Rolls failed, by choice: the day of the last try. Missing in older saves. */
+  tried?: Record<string, number>;
   rep: Record<Faction, number>;
   visited: Record<string, number>;
   revealed: Record<string, true>;

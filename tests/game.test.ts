@@ -433,5 +433,31 @@ describe('items', () => {
     s.combat!.moveIx = ENEMIES.find(e => e.id === 'deserter')!.moves.findIndex(m => m.dmg);
     expect(intent(s).effect).toMatch(/You will take [1-9]/);
   });
+
+  it('a choice a little out of reach can be tried on two dice, once a day', async () => {
+    const { chanceAtLeast, choose: pickIx, lastRoll: _unused } = await import('../src/engine/game');
+    void _unused;
+    expect(chanceAtLeast(7)).toBeCloseTo(21 / 36);
+    setMeta({});
+    newGame('sellsword', 'Test', 11);
+    const s = game();
+    s.view = 'scene'; s.sceneId = 'thornwood'; s.location = 'thornwood';
+    const scene = currentScene()!;
+    const shown = shownChoices(s, scene).find(c => c.text.startsWith('Follow the white shape'))!;
+    // Finesse 5 needed, a Sellsword has 2: three short, a 1 in 6 chance.
+    expect(shown.roll).toMatchObject({ stat: 'finesse', need: 5, have: 2 });
+    expect(shown.roll!.chance).toBeCloseTo(6 / 36);
+    let tries = 0;
+    while (game().sceneId === 'thornwood' && tries++ < 40) {
+      const hp = game().player.hp;
+      pickIx(shown.index);
+      if (game().sceneId !== 'thornwood') break;
+      // Failed: it hurts, and it is closed until tomorrow.
+      expect(game().player.hp).toBeLessThan(hp);
+      expect(shownChoices(game(), scene).find(c => c.index === shown.index)!.locked).toMatch(/tried today/);
+      game().time += 3;
+    }
+    expect(game().sceneId).not.toBe('thornwood');
+  });
 });
 

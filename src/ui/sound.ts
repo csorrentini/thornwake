@@ -94,7 +94,8 @@ function burst(dur: number, opts: { type?: BiquadFilterType; freq?: number; to?:
 
 export type Sfx =
   | 'click' | 'page' | 'travel' | 'coin' | 'item' | 'levelup' | 'forge'
-  | 'hit' | 'hurt' | 'block' | 'lunge' | 'win' | 'death' | 'heal';
+  | 'hit' | 'hurt' | 'block' | 'lunge' | 'win' | 'death' | 'heal'
+  | 'dice' | 'land' | 'fail' | 'reveal' | 'rare';
 
 const PLAY: Record<Sfx, () => void> = {
   click: () => tone(520, 0.035, { gain: 0.05, type: 'sine' }),
@@ -110,6 +111,11 @@ const PLAY: Record<Sfx, () => void> = {
   lunge: () => burst(0.24, { freq: 300, to: 1400, q: 1.6, gain: 0.14 }),
   win: () => [294, 370, 440].forEach((f, i) => tone(f, 0.5, { gain: 0.1, at: i * 0.13, attack: 0.03 })),
   death: () => { tone(220, 1.3, { type: 'sawtooth', gain: 0.16, to: 40 }); tone(110, 1.5, { gain: 0.2, to: 30 }); burst(1.1, { type: 'lowpass', freq: 600, to: 80, gain: 0.2 }); },
+  dice: () => { for (let i = 0; i < 7; i++) burst(0.03, { type: 'bandpass', freq: 2200 + (i % 3) * 500, q: 2, gain: 0.12, at: i * 0.1 }); },
+  land: () => { burst(0.05, { type: 'bandpass', freq: 1400, q: 1.5, gain: 0.2 }); tone(300, 0.08, { gain: 0.08, type: 'sine' }); },
+  fail: () => { tone(220, 0.3, { gain: 0.1, type: 'triangle', to: 150 }); },
+  reveal: () => burst(0.35, { type: 'highpass', freq: 2500, to: 6000, gain: 0.05 }),
+  rare: () => [659, 831, 988, 1319].forEach((f, i) => tone(f, 0.4, { gain: 0.06, type: 'sine', at: i * 0.07 })),
   heal: () => { tone(523, 0.18, { gain: 0.07, type: 'sine' }); tone(659, 0.26, { gain: 0.07, type: 'sine', at: 0.1 }); },
 };
 

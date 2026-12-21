@@ -1,12 +1,12 @@
 import { SHOPS } from '../content/items';
 import { LOCATIONS } from '../content/world';
-import { ONCE, TIER_NEED, skillById } from '../content/skills';
+import { ONCE, SKILLS, TIER_NEED, skillById, type Skill } from '../content/skills';
 import { DIST_NAMES, type ActionInfo, actions, baseAttack, currentMove, enemyById, intent, weaponOf } from '../engine/combat';
 import {
   ENDINGS, FACTION_NAMES, ORIGINS, SECRETS,
   buy, camp, check, choose, combatAct, currentScene, dayOf, drop, enterLocation, equip, game, getMeta, getSnapshots,
   daysAllowed, hasGame, hasSave, isLost, lastDay, leaveShop, lostDay, tell, levelUp, loadSave, locById, locVisible, newGame, quitToTitle, rewind, routes,
-  sell, type ShownChoice, shownChoices, learnSkill, learnable, takePick, timeLabel, travel, unequip, useFromPack, visibleEdges, watchesLeft, xpForNext,
+  sell, type ShownChoice, shownChoices, lastRoll, takeGains, learnSkill, learnable, takePick, timeLabel, travel, unequip, useFromPack, visibleEdges, watchesLeft, xpForNext,
 } from '../engine/game';
 import { BASES } from '../content/items';
 import { baseById, buyPrice, cap, countOf, itemLines, itemName, sellPrice, stats } from '../engine/items';
@@ -14,7 +14,7 @@ import { PACES, WATCHES_PER_DAY, GEAR_SLOTS, SLOT_NAMES, isGearSlot, type GearSl
 import { figureKeys, figureOnly, placeKeys, sceneArt } from './art';
 import { quests, questsAt } from '../engine/quests';
 import { afterRender, endTurnBeat, fxBusy } from './fx';
-import { soundOn, toggleSound } from './sound';
+import { sfx, soundOn, toggleSound } from './sound';
 
 // ---- Tiny DOM helpers -----------------------------------------------------------
 
@@ -288,12 +288,19 @@ export function render(): void {
     else if (s.view === 'ending') kids.push(endingView(s));
     if (s.view !== 'combat') { kids.push(bottomNav(s)); fight.tray = false; fight.log = false; fight.hint = ''; }
     if (s.pendingPick) kids.push(pickOverlay(s));
+    if (s.view !== 'combat') {
+      const found = takeGains().filter(i => isGearItem(i) || i.rarity === 'unique');
+      if (found.length) { moment.reveal.push(...found); moment.played = false; }
+    }
+    if (lastRoll && lastRoll.id !== moment.rollSeen) { moment.rollSeen = lastRoll.id; moment.rollEl = diceOverlay(lastRoll); }
     const key = `${s.view}:${s.sceneId}:${s.location}`;
     if (key !== ui.lastKey) { ui.lastKey = key; window.scrollTo(0, 0); }
   }
   if (ui.panel) kids.push(panelOverlay());
   if (hasGame() && (ui.panel === 'pack' || game().view === 'shop')) kids.push(detailSheet(game()));
   else inv.sel = null;
+  if (hasGame() && moment.rollEl) kids.push(moment.rollEl);
+  else if (hasGame() && moment.reveal.length) kids.push(revealOverlay(game()));
   if (ui.lightbox) kids.push(lightboxOverlay());
   root.classList.toggle('in-fight', hasGame() && game().view === 'combat');
   root.replaceChildren(...flat(kids));
@@ -439,7 +446,7 @@ const STAT_HELP: Record<Stat, string> = {
   finesse: 'Better with bows, daggers and rapiers. Opens quiet ways in.',
   wits: 'Stronger staves. Opens lore, riddles and talk.',
 };
-function levelUpBox(s: GameState): Kid {
+function levelUpBox(s: GameState, inPanel = false): Kid {
   const p = s.player;
   const skillsDue = p.pendingSkills ?? 0;
   if (p.pendingLevels <= 0 && skillsDue <= 0) return null;
@@ -450,26 +457,43 @@ function levelUpBox(s: GameState): Kid {
         h('button', { class: 'btn', title: STAT_HELP[k], onclick: () => levelUp(k) }, `+1 ${cap(k)}`, h('div', { class: 'small muted' }, STAT_HELP[k])))),
     );
   }
-  const can = learnable(p);
-  if (!can.length) return null;
-  return h('div', { class: 'levelup' },
-    h('div', null, h('b', null, skillsDue > 1 ? `Learn ${skillsDue} skills.` : 'Learn a skill.'), ` Each needs its stat: tier 1 at ${TIER_NEED[1]}, tier 2 at ${TIER_NEED[2]}, tier 3 at ${TIER_NEED[3]}.`),
-    h('div', { class: 'skillpick' }, can.map(k =>
-      h('button', { class: `skillcard st-${k.stat}`, onclick: () => learnSkill(k.id) },
-        h('span', { class: 'sk-top' }, h('b', null, k.name), h('span', { class: 'sk-tag' }, `${cap(k.stat)} ${'I'.repeat(k.tier)}${k.ap != null ? ` · ${k.ap} AP` : ' · always on'}`)),
-        h('span', { class: 'sk-desc' }, k.desc)))),
-  );
+  if (!learnable(p).length) return null;
+  if (inPanel) return h('div', { class: 'levelup' }, h('b', null, skillsDue > 1 ? `Learn ${skillsDue} skills.` : 'Learn a skill.'), ' Tap a glowing skill in the tree below.');
+  return h('div', { class: 'levelup row spread' },
+    h('div', null, h('b', null, skillsDue > 1 ? `${skillsDue} skills to learn.` : 'A skill to learn.')),
+    btn('Open the skill tree', () => setPanel('pack'), 'primary tiny'));
 }
 
-/** The skills you know, on the character screen. */
-function skillList(s: GameState): Kid {
-  const known = (s.player.skills ?? []).map(id => skillById[id]).filter(Boolean);
-  if (!known.length) return null;
+const tree = { sel: null as string | null };
+/** Three branches, three tiers each: what you know is lit, what you could learn glows. */
+function skillTree(s: GameState): Kid {
+  const p = s.player;
+  const st = stats(p);
+  const can = new Set(learnable(p).map(k => k.id));
+  const due = (p.pendingSkills ?? 0) > 0;
+  const sel = tree.sel ? skillById[tree.sel] : null;
+  const node = (k: Skill) => {
+    const known = !!p.skills?.includes(k.id);
+    const state = known ? 'known' : can.has(k.id) ? (due ? 'open' : 'ready') : 'locked';
+    return h('button', { class: `snode ${state} ${tree.sel === k.id ? 'sel' : ''}`, onclick: () => { tree.sel = tree.sel === k.id ? null : k.id; render(); } },
+      h('span', { class: 'snode-kind' }, k.ap != null ? '✦' : '●'), h('span', { class: 'snode-name' }, k.name));
+  };
+  const known = !!sel && !!p.skills?.includes(sel.id);
   return [
     h('h3', null, 'Skills'),
-    h('div', { class: 'skillknown' }, known.map(k => h('div', { class: `skillrow st-${k.stat}` },
-      h('span', { class: 'sk-top' }, h('b', null, k.name), h('span', { class: 'sk-tag' }, k.ap != null ? `${k.ap} AP${k.cd === ONCE ? ' · once a fight' : k.cd ? ` · every ${k.cd + 1} turns` : ''}` : 'always on')),
-      h('span', { class: 'sk-desc' }, k.desc)))),
+    h('div', { class: 'stree' }, (['might', 'finesse', 'wits'] as Stat[]).map(stat =>
+      h('div', { class: `scol st-${stat}` },
+        h('div', { class: 'scol-head' }, cap(stat), h('b', null, st[stat])),
+        ([1, 2, 3] as const).map(tier => h('div', { class: `stier ${st[stat] >= TIER_NEED[tier] ? 'reached' : ''}` },
+          h('span', { class: 'stier-need' }, `${TIER_NEED[tier]}+`),
+          SKILLS.filter(k => k.stat === stat && k.tier === tier).map(node)))))),
+    sel ? h('div', { class: `sdetail st-${sel.stat}` },
+      h('div', { class: 'sk-top' }, h('b', null, sel.name), h('span', { class: 'sk-tag' }, `${cap(sel.stat)} ${'I'.repeat(sel.tier)} · ${sel.ap != null ? `${sel.ap} AP${sel.cd === ONCE ? ', once a fight' : sel.cd ? `, every ${sel.cd + 1} turns` : ''}` : 'always on'}`)),
+      h('div', { class: 'sk-desc' }, sel.desc),
+      known ? h('div', { class: 'small', style: 'color:var(--good)' }, 'Learned.')
+        : can.has(sel.id) ? (due ? btn(`Learn ${sel.name}`, () => { learnSkill(sel.id); tree.sel = null; }, 'primary') : h('div', { class: 'small muted' }, 'You can learn this at your next level.'))
+        : h('div', { class: 'small muted' }, `Needs ${cap(sel.stat)} ${TIER_NEED[sel.tier]} (you have ${st[sel.stat]}).`),
+    ) : h('p', { class: 'muted small' }, '✦ fighting skill (on the Skills button in fights) · ● always on. Tap one for details.'),
   ];
 }
 
@@ -522,6 +546,78 @@ const SEEN_KEY = 'thornwake.seen';
 const seenHubs = new Set<string>((() => { try { return JSON.parse(localStorage.getItem(SEEN_KEY) ?? '[]') as string[]; } catch { return []; } })());
 const hubOpen = new Set<string>();
 
+// ---- Moments: dice for a stretch, and a reveal for what you find ----------------
+
+const moment = { rollSeen: 0, rollEl: null as HTMLElement | null, reveal: [] as Item[], played: false };
+
+function dieIcon(): SVGElement {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  el.setAttribute('viewBox', '0 0 24 24'); el.setAttribute('class', 'icon die-ico'); el.setAttribute('aria-hidden', 'true');
+  el.innerHTML = '<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="9" cy="9" r="1.2"/><circle cx="15" cy="15" r="1.2"/><circle cx="15" cy="9" r="1.2"/><circle cx="9" cy="15" r="1.2"/>';
+  return el;
+}
+const PIPS: Record<number, number[]> = { 1: [4], 2: [0, 8], 3: [0, 4, 8], 4: [0, 2, 6, 8], 5: [0, 2, 4, 6, 8], 6: [0, 2, 3, 5, 6, 8] };
+function setFace(die: HTMLElement, n: number): void {
+  die.replaceChildren(...Array.from({ length: 9 }, (_, i) => h('i', { class: PIPS[n].includes(i) ? 'on' : '' })));
+}
+
+/** Two dice tumble, land, and say whether it was enough. Built once and kept, so re-renders do not restart it. */
+function diceOverlay(r: NonNullable<typeof lastRoll>): HTMLElement {
+  const dice = [h('div', { class: 'die tumble' }), h('div', { class: 'die tumble d2' })] as HTMLElement[];
+  dice.forEach(d => setFace(d, 1 + Math.floor(Math.random() * 6)));
+  const sum = h('div', { class: 'dice-sum' }, `${cap(r.stat)} ${r.have} + two dice. You need ${r.target}.`);
+  const verdict = h('div', { class: 'dice-verdict' });
+  const close = () => { if (moment.rollEl === el) { moment.rollEl = null; render(); } };
+  const el = h('div', { class: 'dice-wrap', onclick: () => { if (el.classList.contains('landed')) close(); } },
+    h('div', { class: 'dice-box' }, h('div', { class: 'dice-row' }, dice), sum, verdict));
+  sfx('dice');
+  const spin = setInterval(() => dice.forEach(d => setFace(d, 1 + Math.floor(Math.random() * 6))), 75);
+  setTimeout(() => {
+    clearInterval(spin);
+    dice.forEach((d, i) => { setFace(d, r.dice[i]); d.classList.remove('tumble'); d.classList.add('land'); });
+    const total = r.dice[0] + r.dice[1] + r.have;
+    sum.textContent = `${r.dice[0]} + ${r.dice[1]} + ${r.have} ${cap(r.stat)} = ${total}  (needed ${r.target})`;
+    verdict.textContent = r.ok ? 'Success' : 'Not enough';
+    verdict.className = `dice-verdict ${r.ok ? 'ok' : 'bad'}`;
+    el.classList.add('landed', r.ok ? 'won' : 'lost');
+    sfx('land'); setTimeout(() => sfx(r.ok ? 'win' : 'fail'), 120);
+    setTimeout(close, 2200);
+  }, 900);
+  return el;
+}
+
+/** What you found, dealt face down and turned over one by one. */
+function revealOverlay(s: GameState): HTMLElement {
+  const p = s.player;
+  const first = !moment.played;
+  if (first) {
+    moment.played = true;
+    sfx('reveal');
+    const best = moment.reveal.some(i => i.rarity === 'relic' || i.rarity === 'unique' || i.rarity === 'rare');
+    moment.reveal.forEach((_, i) => setTimeout(() => sfx(i === moment.reveal.length - 1 && best ? 'rare' : 'item'), 350 + i * 320));
+  }
+  const close = () => { moment.reveal = []; render(); };
+  return h('div', { class: 'reveal-wrap', onclick: (e: Event) => { if (e.target === e.currentTarget) close(); } },
+    h('div', { class: 'reveal-box' },
+      h('div', { class: 'reveal-title' }, 'You found'),
+      h('div', { class: 'reveal-cards' }, moment.reveal.map((item, i) => {
+        const held = p.pack.find(x => x.uid === item.uid);
+        const v = held ? verdict(p, held) : null;
+        const b = baseById[item.base];
+        return h('div', { class: `rv-card r-${item.rarity} ${first ? 'deal' : ''}`, style: `animation-delay:${i * 320}ms` },
+          h('div', { class: 'rv-face' },
+            h('span', { class: 'rv-icon' }, itemIcon(item)),
+            h('div', { class: `rv-name r-${item.rarity}` }, itemName(item)),
+            h('div', { class: 'rv-grade' }, `${item.rarity === 'common' ? '' : item.rarity + ' '}${isGearSlot(b.slot) ? SLOT_NAMES[b.slot].toLowerCase() : b.slot}`),
+            h('div', { class: 'rv-lines' }, itemLines(item).slice(0, 3).map(l => h('div', null, l.replace(/ \(.*\)$/, '')))),
+            v === 'up' ? h('div', { class: 'rv-up' }, '▲ Better than yours') : v === 'mixed' ? h('div', { class: 'rv-mixed' }, '◆ A trade-off') : null,
+            held && isGearItem(held) && h('button', { class: `btn tiny ${v === 'up' ? 'primary' : ''}`, onclick: () => { moment.reveal = moment.reveal.filter(x => x.uid !== held.uid); equip(held.uid); } }, 'Equip'),
+          ));
+      })),
+      h('button', { class: 'btn reveal-done', onclick: close }, 'Into the pack'),
+    ));
+}
+
 function choiceButton(s: GameState, scene: Scene, c: ShownChoice, tileMode: boolean): HTMLElement {
   const ch = scene.choices[c.index];
   const text = tell(s, c.echo ? c.text.replace(/^✦\s*/, '') : c.text);
@@ -529,7 +625,9 @@ function choiceButton(s: GameState, scene: Scene, c: ShownChoice, tileMode: bool
   return h('button', { class: `${tileMode ? 'hubtile' : 'choice'} k-${kind} ${c.echo ? 'echo' : ''} ${kind === 'leave' ? 'leave' : ''}`, disabled: !!c.locked, onclick: () => choose(c.index) },
     h('span', { class: 'mark' }, kindIcon(kind)),
     h('span', { class: 'ctext' }, text,
-      c.locked ? h('span', { class: 'tag no' }, c.locked) : c.tags.map(t => h('span', { class: 'tag ok' }, t))),
+      c.locked ? h('span', { class: 'tag no' }, c.locked)
+        : c.roll ? h('span', { class: 'tag roll' }, dieIcon(), ` ${cap(c.roll.stat)} ${c.roll.need} (you ${c.roll.have}): ${Math.round(c.roll.chance * 100)}% roll`)
+        : c.tags.map(t => h('span', { class: 'tag ok' }, t))),
   );
 }
 
@@ -1090,7 +1188,7 @@ function packBody(s: GameState): Kid {
   if (inv.tab !== 'all' && !items.some(i => tabOf(i) === inv.tab)) inv.tab = 'all';
   const shown = inTab(items);
   return [
-    levelUpBox(s),
+    levelUpBox(s, true),
     h('div', { class: 'statline' },
       h('span', null, h('b', null, st.might), ' Might'), h('span', null, h('b', null, st.finesse), ' Finesse'), h('span', null, h('b', null, st.wits), ' Wits'),
       h('span', null, h('b', null, `${p.hp}/${st.maxHp}`), ' Health'), h('span', null, h('b', null, st.armor), ' Armour'),
@@ -1098,7 +1196,7 @@ function packBody(s: GameState): Kid {
     ),
     h('div', { class: 'small muted', style: 'margin:-2px 0 10px' }, next ? `Level ${p.level} · ${p.xp} / ${next} experience to the next` : `Level ${p.level}`),
     h('div', { class: 'slots eight' }, GEAR_SLOTS.map(sl => slotTile(s, sl, SLOT_NAMES[sl]))),
-    skillList(s),
+    skillTree(s),
     h('h3', null, 'Pack'),
     items.length === 0 ? h('p', { class: 'muted' }, 'Empty.') : [
       invTabs(items),

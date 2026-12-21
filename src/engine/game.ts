@@ -181,7 +181,30 @@ function label(c: Cond): string | null {
   return null;
 }
 
-export interface ShownChoice { index: number; text: string; locked: string | null; tags: string[]; echo: boolean }
+export interface ShownChoice {
+  index: number; text: string; locked: string | null; tags: string[]; echo: boolean;
+  /** Short of one stat by a little: it can be tried on a roll of two dice. */
+  roll?: { stat: Stat; need: number; have: number; chance: number };
+}
+
+/** Two dice plus your stat must reach the requirement plus 7: one short is about a 2 in 5 chance, three short 1 in 6. */
+export const ROLL_BASE = 7;
+const ROLL_REACH = 3;
+const FAIL_HURT = 4;
+/** Chance that two six-sided dice total at least n. */
+export function chanceAtLeast(n: number): number {
+  let k = 0;
+  for (let a = 1; a <= 6; a++) for (let b = 1; b <= 6; b++) if (a + b >= n) k++;
+  return k / 36;
+}
+const triedKey = (sceneId: string, index: number) => `tried:${sceneId}:${index}`;
+
+/** The last roll made, for the dice on screen. Not saved. */
+export let lastRoll: { id: number; dice: [number, number]; have: number; target: number; stat: Stat; ok: boolean } | null = null;
+let rollId = 0;
+/** Items found since the screen last showed them. Not saved. */
+let gains: Item[] = [];
+export function takeGains(): Item[] { const g = gains; gains = []; return g; }
 
 export function shownChoices(s: GameState, scene: Scene): ShownChoice[] {
   const out: ShownChoice[] = [];
@@ -193,6 +216,20 @@ export function shownChoices(s: GameState, scene: Scene): ShownChoice[] {
     const echo = conds.some(c => 'echo' in c);
     if (failing.length === 0) { out.push({ index, text: ch.text, locked: null, tags, echo }); return; }
     if (ch.hideIfLocked || failing.some(c => label(c) === null)) return;
+    // Short of a single stat by a little: offer a roll, once a day.
+    const only = failing.length === 1 && 'stat' in failing[0] ? failing[0] : null;
+    if (only && 'stat' in only && scene.id) {
+      const have = stats(s.player)[only.stat];
+      if (only.gte - have <= ROLL_REACH) {
+        const tried = s.tried?.[triedKey(scene.id, index)];
+        if (tried === dayOf(s.time)) {
+          out.push({ index, text: ch.text, tags, echo, locked: `${label(only)} (you have ${have}) · you tried today` });
+          return;
+        }
+        out.push({ index, text: ch.text, tags: [], echo, locked: null, roll: { stat: only.stat, need: only.gte, have, chance: chanceAtLeast(only.gte + ROLL_BASE - have) } });
+        return;
+      }
+    }
     const missingEcho = failing.some(c => 'echo' in c);
     // Hints of other lives only appear once you have finished a journey.
     if (missingEcho && meta.runs === 0) return;
@@ -212,6 +249,7 @@ const note = (s: GameState, t: string) => { s.notes.push(t); };
 
 function give(s: GameState, item: Item) {
   addToPack(s.player, item);
+  gains.push({ ...item });
   note(s, `Received: ${itemName({ ...item })}`);
   if (item.rarity === 'unique' && !meta.uniques.includes(item.base)) { meta.uniques.push(item.base); saveMeta(); }
 }
@@ -322,6 +360,22 @@ export function choose(index: number): void {
   if (!shown || shown.locked) return;
   const ch: Choice = scene.choices[index];
   s.notes = [];
+  if (shown.roll) {
+    const r = shown.roll;
+    const dice: [number, number] = [1 + Math.floor(rand(s) * 6), 1 + Math.floor(rand(s) * 6)];
+    const target = r.need + ROLL_BASE;
+    const ok = dice[0] + dice[1] + r.have >= target;
+    lastRoll = { id: ++rollId, dice, have: r.have, target, stat: r.stat, ok };
+    if (!ok) {
+      (s.tried ??= {})[triedKey(scene.id, index)] = dayOf(s.time);
+      const p = s.player;
+      p.hp = Math.max(1, p.hp - FAIL_HURT);
+      note(s, `You rolled ${dice[0]} and ${dice[1]}, plus ${r.have} ${cap(r.stat)}: ${dice[0] + dice[1] + r.have}, short of ${target}. It goes wrong, and costs you ${FAIL_HURT} health. You can try again tomorrow.`);
+      done(s);
+      return;
+    }
+    note(s, `You rolled ${dice[0]} and ${dice[1]}, plus ${r.have} ${cap(r.stat)}: ${dice[0] + dice[1] + r.have}. Enough.`);
+  }
   if (ch.once) s.flags[ch.once] = true;
   (ch.do ?? []).forEach(e => apply(s, e));
   if (ch.ending) endGame(s, ch.ending);
@@ -460,6 +514,8 @@ export function takePick(index: number | null): void {
   const s = game();
   if (!s.pendingPick) return;
   if (index !== null && s.pendingPick[index]) give(s, s.pendingPick[index]);
+  // Chosen face up: no need to reveal it again.
+  gains = [];
   s.pendingPick = null;
   save(); emit();
 }
