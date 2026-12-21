@@ -1,6 +1,6 @@
 import { SHOPS } from '../content/items';
 import { LOCATIONS } from '../content/world';
-import { DIST_NAMES, actions, baseAttack, currentMove, enemyById, intent, weaponOf } from '../engine/combat';
+import { DIST_NAMES, type ActionInfo, actions, baseAttack, currentMove, enemyById, intent, weaponOf } from '../engine/combat';
 import {
   ENDINGS, FACTION_NAMES, ORIGINS, SECRETS,
   buy, camp, check, choose, combatAct, currentScene, dayOf, drop, enterLocation, equip, game, getMeta, getSnapshots,
@@ -8,7 +8,7 @@ import {
   sell, shownChoices, takePick, timeLabel, travel, unequip, useFromPack, visibleEdges, watchesLeft, xpForNext,
 } from '../engine/game';
 import { BASES } from '../content/items';
-import { baseById, buyPrice, cap, itemLines, itemName, sellPrice, stats } from '../engine/items';
+import { baseById, buyPrice, cap, countOf, itemLines, itemName, sellPrice, stats } from '../engine/items';
 import { PACES, WATCHES_PER_DAY, type Faction, type GameState, type Item, type ModKey, type Origin, type Pace, type Player, type Stat } from '../engine/types';
 import { figureKeys, figureOnly, placeKeys, sceneArt } from './art';
 import { quests, questsAt } from '../engine/quests';
@@ -285,17 +285,34 @@ export function render(): void {
     else if (s.view === 'shop') kids.push(shopView(s));
     else if (s.view === 'dead') kids.push(deadView());
     else if (s.view === 'ending') kids.push(endingView(s));
-    kids.push(bottomNav(s));
+    if (s.view !== 'combat') { kids.push(bottomNav(s)); fight.tray = false; fight.log = false; fight.hint = ''; }
     if (s.pendingPick) kids.push(pickOverlay(s));
     const key = `${s.view}:${s.sceneId}:${s.location}`;
     if (key !== ui.lastKey) { ui.lastKey = key; window.scrollTo(0, 0); }
   }
   if (ui.panel) kids.push(panelOverlay());
   if (ui.lightbox) kids.push(lightboxOverlay());
+  root.classList.toggle('in-fight', hasGame() && game().view === 'combat');
   root.replaceChildren(...flat(kids));
+  fitFight();
   centerMap();
   afterRender(hasGame() ? game() : null);
 }
+/** In a fight the picture takes whatever height is left, so the whole fight fits above the action bar. */
+function fitFight(): void {
+  const pic = document.querySelector<HTMLElement>('.fight .banner.fightpic');
+  const bar = document.querySelector<HTMLElement>('.fightbar');
+  const root = document.getElementById('app')!;
+  if (!pic || !bar) { root.style.paddingBottom = ''; return; }
+  // Leave exactly the action bar's height free at the foot of the page.
+  root.style.paddingBottom = `${Math.ceil(bar.getBoundingClientRect().height) + 8}px`;
+  pic.style.height = '';
+  const spare = bar.getBoundingClientRect().top - (document.querySelector<HTMLElement>('.fight')!.getBoundingClientRect().bottom + window.scrollY) - 10;
+  const h = Math.round(Math.max(140, Math.min(380, pic.getBoundingClientRect().height + spare)));
+  pic.style.height = `${h}px`;
+}
+window.addEventListener('resize', () => fitFight());
+
 /** On a narrow screen the map scrolls sideways; start it centred on where you are. */
 function centerMap(): void {
   const wrap = document.querySelector<HTMLElement>('.mapwrap');
@@ -509,53 +526,145 @@ function mapView(s: GameState): HTMLElement {
 
 // ---- Combat ---------------------------------------------------------------------
 
+/** What each weapon's special does, in a few words for the action bar. */
+const SPECIAL_SHORT: Record<string, string> = {
+  blade: 'Halve the next blow, strike back', axe: 'Heavy blow, ignores armour', spear: 'Strike and push back',
+  dagger: 'Strike, 3 bleeding', bow: 'Strike, it cannot move', staff: 'Strike, it hits softer', mace: 'Strike, it loses a turn',
+};
+const ACT_ICONS: Record<string, string> = {
+  attack: '<path d="M14.5 3.5l6 6-9 9-4 1 1-4z"/><path d="M4 20l3.5-3.5M12.5 5.5l6 6"/>',
+  special: '<path d="M12 2l2.2 6.8H21l-5.5 4 2.1 6.7L12 15.6l-5.6 3.9 2.1-6.7L3 8.8h6.8z"/>',
+  guard: '<path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z"/>',
+  advance: '<path d="M5 12h12M13 6l6 6-6 6"/>',
+  retreat: '<path d="M19 12H7M11 6l-6 6 6 6"/>',
+  flee: '<path d="M14 4h5v16h-5"/><path d="M10 8l-4 4 4 4M6 12h9"/>',
+  items: '<path d="M9 3h6M10 3v4.5L5.5 18a2 2 0 0 0 1.8 3h9.4a2 2 0 0 0 1.8-3L14 7.5V3"/><path d="M7.5 14h9"/>',
+  end: '<path d="M6 4l12 8-12 8z"/>',
+};
+function actIcon(name: string): SVGElement {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  el.setAttribute('viewBox', '0 0 24 24');
+  el.setAttribute('class', 'icon');
+  el.setAttribute('aria-hidden', 'true');
+  el.innerHTML = ACT_ICONS[name] ?? '';
+  return el;
+}
+
+/** Fight UI state that lives only for the screen: the item tray, the full log, and why a tap did nothing. */
+const fight = { tray: false, log: false, hint: '' };
+
+function combatTap(s: GameState, id: string): void {
+  if (fxBusy()) return;
+  const a = actions(s).find(x => x.id === id);
+  if (!a) return;
+  if (a.disabled) { fight.hint = a.disabled; render(); return; }
+  fight.hint = '';
+  fight.tray = false;
+  if (id === 'end') endTurnBeat(() => combatAct('end'));
+  else combatAct(id);
+}
+
 function combatView(s: GameState): HTMLElement {
   const c = s.combat!;
   const e = enemyById[c.enemy];
   const p = s.player;
   const st = stats(p);
   const it = intent(s);
-  const chips = (pairs: [string, number][]) => pairs.filter(([, n]) => n > 0).map(([t, n]) => h('span', { class: 'status' }, `${t} ${n}`));
+  const acts = actions(s);
+  const byId = (id: string) => acts.find(a => a.id === id);
+  const chips = (pairs: [string, number][], cls = '') => pairs.filter(([, n]) => n > 0).map(([t, n]) => h('span', { class: `status ${cls}` }, `${t} ${n}`));
   const maxAp = Math.max(3, c.ap);
   // What the picture shows: a heavy blow being wound up, and whatever is eating at the enemy.
   const charging = !!currentMove(c).windup && c.es.stagger === 0;
   const mood = [charging && 'charging', c.es.bleed > 0 && 'st-bleed', c.es.burn > 0 && 'st-burn', c.es.poison > 0 && 'st-poison', c.es.stagger > 0 && 'st-stagger'].filter(Boolean).join(' ');
-  const tap = (id: string) => { if (fxBusy()) return; if (id === 'end') endTurnBeat(() => combatAct('end')); else combatAct(id); };
-  return h('div', null,
-    banner(s.location, e.name, { danger: true, sub: 'Combat', figure: foeFigure(e), time: s.time, cls: mood }),
-    h('div', { class: 'foe' },
-      h('div', { class: 'row spread' }, h('span', { class: 'slotlabel' }, 'Enemy health'), h('span', { class: 'stat-chip' }, h('b', null, `${c.ehp}/${e.hp}`))),
-      h('div', { class: 'bar enemy', style: 'margin:8px 0' }, h('div', { style: `width:${(c.ehp / e.hp) * 100}%` })),
-      h('div', { class: 'row' },
+  const pic = banner(s.location, e.name, { danger: true, sub: 'Combat', figure: foeFigure(e), time: s.time, cls: `${mood} fightpic` });
+  // Tap the enemy to strike.
+  pic.addEventListener('click', ev => { if (!(ev.target as Element).closest('.expand')) combatTap(s, 'attack'); });
+
+  const special = byId('special');
+  const back = c.flee && c.dist === 2 ? byId('flee') : byId('retreat');
+  const items = acts.filter(a => a.id.startsWith('use:'));
+  const seen = new Set<string>();
+  const uniqueItems = items.filter(a => !seen.has(a.id) && seen.add(a.id));
+  // Nothing left worth doing: light up End turn.
+  const outOfAp = acts.every(a => a.id === 'end' || a.id === 'flee' || !!a.disabled);
+
+  const btn = (key: string, a: ActionInfo | undefined, label: string, sub: string, cls = '') => {
+    const off = !a || !!a.disabled;
+    return h('button', {
+      class: `fbtn ${cls} ${off ? 'off' : ''}`, 'aria-disabled': off ? 'true' : null, title: a?.disabled ?? a?.detail ?? '',
+      onclick: () => (a ? combatTap(s, a.id) : null),
+    },
+      h('span', { class: 'fbtn-top' }, actIcon(key), h('span', { class: 'fbtn-label' }, label)),
+      h('span', { class: 'fbtn-sub' }, sub),
+      a && a.ap > 0 && h('span', { class: 'fbtn-ap' }, Array.from({ length: a.ap }, () => h('i', null))),
+    );
+  };
+  const atk = byId('attack');
+  const atkSub = (atk?.detail ?? '').replace(/^Deals (\d+).*/, 'Deals $1');
+  const spSub = special ? (special.disabled?.startsWith('Ready in') ? special.disabled : SPECIAL_SHORT[weaponOf(p).kind] ?? '') : '';
+  const guard = byId('guard');
+
+  const bar = h('div', { class: 'fightbar' },
+    fight.hint && h('div', { class: 'fhint' }, fight.hint),
+    h('div', { class: 'fightbar-row three' },
+      btn('attack', atk, 'Attack', atkSub, 'primary'),
+      special ? btn('special', special, special.label, spSub) : null,
+      btn('guard', guard, 'Guard', guard ? `Block ${3 + (st.mods.guard ?? 0)}` : ''),
+    ),
+    h('div', { class: 'fightbar-row four' },
+      btn('advance', byId('advance'), 'Advance', 'One step in'),
+      back?.id === 'flee' ? btn('flee', back, 'Flee', 'Run for it') : btn('retreat', back, 'Back off', 'One step out'),
+      h('button', { class: `fbtn ${uniqueItems.length ? '' : 'off'} ${fight.tray ? 'open' : ''}`, onclick: () => { if (fxBusy()) return; if (!uniqueItems.length) { fight.hint = 'Nothing usable in your pack.'; render(); return; } fight.tray = !fight.tray; fight.hint = ''; render(); } },
+        h('span', { class: 'fbtn-top' }, actIcon('items'), h('span', { class: 'fbtn-label' }, 'Items')),
+        h('span', { class: 'fbtn-sub' }, uniqueItems.length ? `${uniqueItems.length} kind${uniqueItems.length === 1 ? '' : 's'}` : 'None')),
+      h('button', { class: `fbtn end ${outOfAp ? 'ready' : ''}`, onclick: () => combatTap(s, 'end') },
+        h('span', { class: 'fbtn-top' }, actIcon('end'), h('span', { class: 'fbtn-label' }, 'End turn')),
+        h('span', { class: 'fbtn-sub' }, outOfAp ? 'Nothing left to do' : 'Let it act')),
+    ),
+  );
+
+  const tray = fight.tray && uniqueItems.length ? h('div', { class: 'ftray' },
+    h('div', { class: 'ftray-head' }, h('span', null, 'Use an item: 1 action point'), h('button', { class: 'ghostx', onclick: () => { fight.tray = false; render(); } }, 'Close')),
+    uniqueItems.map(a => {
+      const base = a.id.slice(4);
+      const n = countOf(p, base);
+      return h('button', { class: `trayitem ${a.disabled ? 'off' : ''}`, onclick: () => combatTap(s, a.id) },
+        h('span', { class: 'ti-name' }, a.label.replace(/^Use /, ''), n > 1 && h('em', null, ` ×${n}`)),
+        h('span', { class: 'ti-detail' }, a.disabled ?? a.detail));
+    }),
+  ) : null;
+
+  const lines = fight.log ? c.log : c.log.slice(-3);
+  return h('div', { class: 'fight' },
+    pic,
+    h('div', { class: 'foebar' },
+      h('div', { class: 'bar enemy' }, h('div', { style: `width:${(c.ehp / e.hp) * 100}%` }), h('span', { class: 'barnum' }, `${c.ehp} / ${e.hp}`)),
+      h('div', { class: 'row tight' },
         c.earmor > 0 && h('span', { class: 'status' }, `Armour ${c.earmor}`),
         c.eblock > 0 && h('span', { class: 'status' }, `Braced ${c.eblock}`),
-        chips([['Bleeding', c.es.bleed], ['Burning', c.es.burn], ['Poisoned', c.es.poison], ['Weakened', c.es.weak], ['Staggered', c.es.stagger], ['Pinned', c.es.pinned]]),
-        e.tags.map(t => h('span', { class: 'status' }, t)),
+        chips([['Bleeding', c.es.bleed], ['Burning', c.es.burn], ['Poisoned', c.es.poison], ['Weakened', c.es.weak], ['Staggered', c.es.stagger], ['Pinned', c.es.pinned]], 'bad'),
+        e.tags.map(t => h('span', { class: 'status dim' }, t)),
       ),
-      h('div', { class: 'range' }, DIST_NAMES.map((n, i) => h('span', { class: i === c.dist ? 'on' : '' }, n))),
     ),
+    h('div', { class: 'range' }, DIST_NAMES.map((n, i) => h('span', { class: i === c.dist ? 'on' : '' }, n))),
     h('div', { class: `intent ${it.danger ? 'danger' : ''} ${charging ? 'charging' : ''}` },
-      h('div', { class: 'slotlabel' }, `Its next move: ${it.name}`),
+      h('div', { class: 'intent-head' }, h('span', { class: 'slotlabel' }, 'Next'), h('b', null, it.name), h('span', { class: 'effect' }, it.effect)),
       h('div', { class: 'tell' }, it.tell),
-      h('div', { class: 'effect' }, it.effect),
     ),
-    h('div', { class: 'me' },
-      h('div', { class: 'row' },
-        h('span', null, 'Action points '), h('span', { class: 'pips' }, Array.from({ length: maxAp }, (_, i) => h('span', { class: `pip ${i < c.ap ? 'on' : ''}` }))),
-        h('span', { class: 'stat-chip' }, h('b', null, `${p.hp}/${st.maxHp}`), ' health'),
-        st.armor > 0 && h('span', { class: 'status' }, `Armour ${st.armor}`),
-        c.block > 0 && h('span', { class: 'status' }, `Guard ${c.block}`),
-        c.riposte && h('span', { class: 'status' }, 'Riposte ready'),
-        chips([['Bleeding', c.ps.bleed], ['Poisoned', c.ps.poison], ['Oiled +', c.oil]]),
-      ),
+    h('div', { class: `clog ${fight.log ? 'open' : ''}`, onclick: () => { fight.log = !fight.log; render(); }, title: fight.log ? 'Show less' : 'Show the whole fight' },
+      lines.map((l, i) => h('div', { class: i === lines.length - 1 ? 'latest' : '' }, l))),
+    h('div', { class: 'mebar' },
+      h('span', { class: 'pips big' }, Array.from({ length: maxAp }, (_, i) => h('span', { class: `pip ${i < c.ap ? 'on' : ''}` }))),
+      h('span', { class: 'aplabel' }, `${c.ap} action point${c.ap === 1 ? '' : 's'}`),
+      st.armor > 0 && h('span', { class: 'status' }, `Armour ${st.armor}`),
+      c.block > 0 && h('span', { class: 'status good' }, `Guard ${c.block}`),
+      c.riposte && h('span', { class: 'status good' }, 'Riposte ready'),
+      chips([['Bleeding', c.ps.bleed], ['Poisoned', c.ps.poison]], 'bad'),
+      c.oil > 0 && h('span', { class: 'status good' }, `Oiled +${c.oil}`),
     ),
-    h('div', { class: 'actions' }, actions(s).map(a =>
-      h('button', { class: `action ${a.id === 'end' ? 'end' : ''}`, disabled: !!a.disabled, onclick: () => tap(a.id) },
-        h('div', { class: 'top' }, h('span', null, a.label), a.ap > 0 && h('span', { class: 'ap' }, `${a.ap} AP`)),
-        h('div', { class: 'detail' }, a.detail),
-        a.disabled && h('div', { class: 'why' }, a.disabled),
-      ))),
-    h('div', { class: 'clog', style: 'margin-top:10px' }, c.log.map(l => h('div', null, l))),
+    tray,
+    bar,
   );
 }
 
@@ -805,6 +914,24 @@ function codexBody(): Kid {
 }
 
 // Escape closes whatever is open on top.
+// In a fight, keys for the action bar: A attack, S special, G guard, W/D advance, Q back off or flee, I items, E or Enter end turn.
+const FIGHT_KEYS: Record<string, string> = { a: 'attack', s: 'special', g: 'guard', w: 'advance', d: 'advance', q: 'back', e: 'end', enter: 'end' };
+window.addEventListener('keydown', e => {
+  if (!hasGame() || game().view !== 'combat' || ui.panel || ui.lightbox || e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = e.key.toLowerCase();
+  if (k === 'i') { fight.tray = !fight.tray; render(); return; }
+  if (/^[1-9]$/.test(k) && fight.tray) {
+    const items = [...new Set(actions(game()).filter(a => a.id.startsWith('use:')).map(a => a.id))];
+    if (items[+k - 1]) combatTap(game(), items[+k - 1]);
+    return;
+  }
+  let id = FIGHT_KEYS[k];
+  if (!id) return;
+  if (id === 'back') id = game().combat!.flee && game().combat!.dist === 2 ? 'flee' : 'retreat';
+  e.preventDefault();
+  combatTap(game(), id);
+});
+
 window.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
   if (ui.lightbox) { ui.lightbox = null; render(); }
